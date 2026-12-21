@@ -1,0 +1,287 @@
+package local.nagi.immersao;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.graphics.*;
+import android.graphics.pdf.PdfRenderer;
+import android.os.*;
+import android.util.AtomicFile;
+import android.view.*;
+import android.webkit.*;
+import org.json.*;
+import java.io.*;
+import java.net.URLConnection;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.*;
+
+public final class Main extends Activity implements Pairing.Device {
+    static final String HOME="https://nagi.invalid/";
+    static final String MEDIA="media/[a-zA-Z0-9_-]+\\.[a-zA-Z0-9]{1,6}";
+    WebView web;
+    File current;
+    SQLiteDatabase dict;
+    AtomicBoolean moving=new AtomicBoolean();
+    String notice="";
+    @Override public void onCreate(Bundle saved){
+        super.onCreate(saved);
+        current=new File(getFilesDir(),"collection");
+        File backup=new File(getFilesDir(),"previous");
+        if(!current.exists() && backup.exists())backup.renameTo(current);
+        web=new WebView(this);
+        web.setOnApplyWindowInsetsListener((view,ins)->{
+            view.setPadding(ins.getSystemWindowInsetLeft(),ins.getSystemWindowInsetTop(),ins.getSystemWindowInsetRight(),ins.getSystemWindowInsetBottom());
+            return ins.consumeSystemWindowInsets();
+        });
+        setContentView(web);
+        WebSettings s=web.getSettings();
+        s.setJavaScriptEnabled(true);s.setAllowFileAccess(false);s.setAllowContentAccess(false);
+        s.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        web.addJavascriptInterface(new Bridge(),"Nagi");
+        web.setWebViewClient(new WebViewClient(){
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r){return true;}
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r){
+                try{
+                    if(!r.getUrl().toString().startsWith(HOME))throw new IOException();
+                    String path=r.getUrl().getPath().substring(1);
+                    if(path.matches("(index\\.html|app\\.js|app\\.css|logo\\.png)"))
+                        return new WebResourceResponse(mime(path),path.endsWith(".png")?null:"utf-8",getAssets().open(path));
+                    if(path.matches(MEDIA)||path.equals("nagi.json")){
+                        if(path.equals("nagi.json")&&!new File(current,path).exists())return bytes("application/json","{}".getBytes());
+                        return stream(new File(current,path),r.getRequestHeaders().get("Range"));
+                    }
+                    if(path.matches("page/\\d+/media/\\w+\\.(zip|cbz|pdf)")){
+                        String[] a=path.split("/",3);
+                        return page(a[2],Integer.parseInt(a[1]));
+                    }
+                }catch(Exception ignored){}
+                return new WebResourceResponse("text/plain","utf-8",404,"Missing",Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
+            }
+        });
+        web.loadUrl(HOME+"index.html");
+    }
+    static String mime(String file){
+        String ext=file.substring(file.lastIndexOf('.')+1);
+        switch(ext){
+            case "js":return "text/javascript";case "json":return "application/json";case "css":return "text/css";case "html":return "text/html";
+            case "mp4":return "video/mp4";case "wav":return "audio/wav";case "aac":return "audio/aac";
+            case "avif":return "image/avif";case "webp":return "image/webp";
+            case "mkv":return "video/x-matroska";case "webm":return "video/webm";case "m4a":case "m4b":return "audio/mp4";
+            case "opus":case "oga":return "audio/ogg";case "mp3":return "audio/mpeg";case "srt":case "vtt":return "text/plain";
+            default:String type=URLConnection.guessContentTypeFromName(file);return type==null?"application/octet-stream":type;
+        }
+    }
+    static WebResourceResponse bytes(String type,byte[] b){return new WebResourceResponse(type,null,new ByteArrayInputStream(b));}
+    static WebResourceResponse stream(File file,String range)throws Exception{
+        long start=0,end=file.length()-1; boolean partial=range!=null&&range.matches("bytes=\\d+-\\d*");
+        if(partial){
+            String[] a=range.substring(6).split("-");
+            start=Long.parseLong(a[0]);if(a.length>1)end=Math.min(end,Long.parseLong(a[1]));
+            if(start>end)throw new IOException();
+        }
+        Map<String,String> h=new HashMap<>();
+        h.put("Accept-Ranges","bytes");h.put("Content-Length",""+(end-start+1));h.put("Cache-Control","no-store");
+        if(partial)h.put("Content-Range","bytes "+start+"-"+end+"/"+file.length());
+        FileInputStream f=new FileInputStream(file); f.getChannel().position(start);
+        final long length=end-start+1;
+        return new WebResourceResponse(mime(file.getName()),null,partial?206:200,partial?"Partial Content":"OK",h,new FilterInputStream(f){
+            long left=length;
+            public int read(byte[] b,int off,int n)throws IOException{
+                if(left<=0)return -1;int count=super.read(b,off,(int)Math.min(left,n));if(count>0)left-=count;return count;
+            }
+            public int read()throws IOException{if(left<=0)return -1;left--;return super.read();}
+        });
+    }
+    static List<String> images(ZipFile z){
+        List<String> names=new ArrayList<>();
+        Enumeration<? extends ZipEntry> list=z.entries();
+        while(list.hasMoreElements()){
+            String n=list.nextElement().getName();
+            if(!n.startsWith("__MACOSX/")&&n.matches("(?i).*\\.(jpg|jpeg|png|webp)"))names.add(n);
+        }
+        names.sort((a,b)->a.length()==b.length()?a.compareToIgnoreCase(b):Integer.compare(a.length(),b.length()));
+        return names;
+    }
+    WebResourceResponse page(String path,int i)throws Exception{
+        File file=new File(current,path);
+        if(path.endsWith(".pdf")){
+            try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY);
+                PdfRenderer pdf=new PdfRenderer(fd);PdfRenderer.Page pg=pdf.openPage(i)){
+                double scale=1920.0/Math.max(pg.getWidth(),pg.getHeight());
+                Bitmap b=Bitmap.createBitmap(Math.max(1,(int)(scale*pg.getWidth())),Math.max(1,(int)(scale*pg.getHeight())),Bitmap.Config.ARGB_8888);
+                b.eraseColor(Color.WHITE);pg.render(b,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                ByteArrayOutputStream out=new ByteArrayOutputStream();b.compress(Bitmap.CompressFormat.JPEG,90,out);b.recycle();
+                return bytes("image/jpeg",out.toByteArray());
+            }
+        }
+        try(ZipFile z=new ZipFile(file)){
+            String name=images(z).get(i);ZipEntry e=z.getEntry(name);
+            if(e.getSize()>32*1024*1024)throw new IOException();
+            ByteArrayOutputStream out=new ByteArrayOutputStream();Pairing.copy(z.getInputStream(e),out,e.getSize());
+            return bytes(mime(name),out.toByteArray());
+        }
+    }
+    synchronized String lookup(String query){
+        if(query.isEmpty())return "[]";
+        try{
+            if(dict==null)dict=SQLiteDatabase.openDatabase(new File(current,"dictionary.sqlite").getPath(),null,SQLiteDatabase.OPEN_READONLY);
+            String part=query.substring(0,Math.min(24,query.length()));
+            while(!part.isEmpty()){
+                JSONArray found=new JSONArray();
+                try(Cursor c=dict.rawQuery("SELECT term,reading,definition,dict FROM terms WHERE term=? OR reading=? ORDER BY score DESC LIMIT 30",new String[]{part,part})){
+                    while(c.moveToNext())found.put(new JSONObject().put("term",c.getString(0)).put("reading",c.getString(1)).put("definition",c.getString(2)).put("source",c.getString(3)).put("target",part));
+                }
+                if(found.length()>0)return found.toString();
+                part=part.substring(0,part.offsetByCodePoints(part.length(),-1));
+            }
+        }catch(Exception ignored){}
+        return "[]";
+    }
+    class Bridge{
+        @JavascriptInterface public int pages(String path){
+            if(!path.matches(MEDIA))return 0;
+            File file=new File(current,path);
+            try{
+                if(path.endsWith(".pdf")){
+                    try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY);PdfRenderer pdf=new PdfRenderer(fd)){return pdf.getPageCount();}
+                }
+                try(ZipFile z=new ZipFile(file)){return images(z).size();}
+            }catch(Exception e){return 0;}
+        }
+        @JavascriptInterface public boolean hasDictionary(){return new File(current,"dictionary.sqlite").exists();}
+        @JavascriptInterface public String search(String query){return lookup(query);}
+        @JavascriptInterface public String journal(){return readState("journal");}
+        @JavascriptInterface public boolean store(String data){
+            if(moving.get())return false;
+            try{persist("journal",data);return true;}catch(IOException e){return false;}
+        }
+        @JavascriptInterface public String snapshot(String jpeg){
+            if(moving.get()||jpeg.length()>2500000)return "";
+            String name="media/"+UUID.randomUUID()+".jpg";
+            File f=new File(current,name);f.getParentFile().mkdirs();
+            try(FileOutputStream out=new FileOutputStream(f)){out.write(android.util.Base64.decode(jpeg,0));return name;}
+            catch(Exception e){return "";}
+        }
+        @JavascriptInterface public void pick(){
+            runOnUiThread(()->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),41));
+        }
+        @JavascriptInterface public void connect(String code,String delta){
+            if(!moving.compareAndSet(false,true))return;
+            new Thread(()->{
+                try{
+                    persist("changes",delta);notice="";
+                    Pairing.transfer(code,Main.this);
+                    finishTransfer(notice);
+                }catch(Exception e){fail(e);}
+            }).start();
+        }
+    }
+    String readState(String name){
+        try{return new String(new AtomicFile(new File(current,name)).readFully(),StandardCharsets.UTF_8);}
+        catch(Exception e){return "{}";}
+    }
+    void persist(String name,String data)throws IOException{
+        current.mkdirs();
+        AtomicFile file=new AtomicFile(new File(current,name));
+        FileOutputStream f=file.startWrite();
+        try{f.write(data.getBytes(StandardCharsets.UTF_8));file.finishWrite(f);}
+        catch(IOException e){file.failWrite(f);throw e;}
+    }
+    @Override protected void onActivityResult(int request,int result,Intent intent){
+        super.onActivityResult(request,result,intent);
+        if(request!=41||result!=RESULT_OK||intent==null||!moving.compareAndSet(false,true))return;
+        new Thread(()->{
+            try(InputStream stream=getContentResolver().openInputStream(intent.getData())){
+                receive(stream,-1);finishTransfer(notice);
+            }catch(Exception e){fail(e);}
+        }).start();
+    }
+    static void clear(File root){
+        File[] list=root.listFiles();if(list!=null)for(File child:list)clear(child);
+        root.delete();
+    }
+    public synchronized void receive(InputStream in,long size)throws Exception{
+        if(new JSONObject(readState("journal")).optBoolean("dirty"))throw new IOException("Envie primeiro as alterações ao computador.");
+        File stage=new File(getFilesDir(),"incoming");
+        clear(stage);new File(stage,"media").mkdirs();
+        if(size>stage.getUsableSpace())throw new IOException("Espaço insuficiente no aparelho.");
+        // The central directory gives sizes for ZIP64 and for entries with data descriptors.
+        File archive=new File(getCacheDir(),"incoming.nagi");
+        try{
+            try(FileOutputStream out=new FileOutputStream(archive)){
+                if(size>=0)Pairing.copy(in,out,size);
+                else{byte[] buf=new byte[131072];int n;while((n=in.read(buf))>=0)out.write(buf,0,n);}
+            }
+            try(ZipFile z=new ZipFile(archive)){
+                ZipEntry m=z.getEntry("nagi.json");
+                if(m==null||m.getSize()>128L*1024*1024)throw new IOException("Manifesto inválido ou grande demais.");
+                if(m.getSize()<1)throw new IOException("Pacote vazio.");
+                Enumeration<? extends ZipEntry> all=z.entries();
+                while(all.hasMoreElements()){
+                    ZipEntry entry=all.nextElement();String p=entry.getName();
+                    if(!p.equals("dictionary.sqlite")&&!p.equals("nagi.json")&&!p.matches(MEDIA))continue;
+                    if(entry.getSize()<0||entry.getSize()>=stage.getUsableSpace())throw new IOException("Espaço insuficiente para descompactar.");
+                    File f=new File(stage,p);
+                    if(!f.createNewFile())throw new IOException("Entrada repetida.");
+                    try(FileOutputStream output=new FileOutputStream(f); InputStream content=z.getInputStream(entry)){
+                        Pairing.copy(content,output,entry.getSize());
+                    }
+                }
+            }
+            boolean ok=false;
+            try(android.util.JsonReader reader=new android.util.JsonReader(new InputStreamReader(new FileInputStream(new File(stage,"nagi.json")),StandardCharsets.UTF_8))){
+                reader.beginObject();while(reader.hasNext()){
+                    String key=reader.nextName();
+                    if(key.equals("format"))ok="nagi/1".equals(reader.nextString());
+                    else if(key.equals("delta")&&reader.nextBoolean())throw new IOException("Abra o pacote exportado no computador.");
+                    else if(!key.equals("delta"))reader.skipValue();
+                }reader.endObject();
+            }
+            if(!ok)throw new IOException("Pacote de outra versão.");
+            if(dict!=null){dict.close();dict=null;}
+            File previous=new File(getFilesDir(),"previous");clear(previous);
+            if(current.exists()&&!current.renameTo(previous))throw new IOException("Não foi possível trocar a coleção.");
+            if(!stage.renameTo(current)){previous.renameTo(current);throw new IOException("Falha ao instalar coleção.");}
+            File oldDict=new File(previous,"dictionary.sqlite");
+            if(oldDict.isFile()&&!new File(current,"dictionary.sqlite").exists())oldDict.renameTo(new File(current,"dictionary.sqlite"));
+            clear(previous);
+            notice="Coleção recebida. Você já pode estudar offline.";
+        }finally{archive.delete();clear(stage);}
+    }
+    public File send()throws Exception{
+        String json=readState("changes");
+        JSONObject delta=new JSONObject(json);
+        File zip=new File(getCacheDir(),"changes.nagi");
+        try(ZipOutputStream z=new ZipOutputStream(new FileOutputStream(zip))){
+            z.putNextEntry(new ZipEntry("nagi.json"));z.write(json.getBytes(StandardCharsets.UTF_8));z.closeEntry();
+            JSONArray examples=delta.getJSONArray("examples");
+            for(int i=0;i<examples.length();i++){
+                String name=examples.getJSONObject(i).optString("image","");
+                if(!name.matches(MEDIA))continue;
+                File f=new File(current,name);
+                z.putNextEntry(new ZipEntry(name));
+                try(FileInputStream in=new FileInputStream(f)){Pairing.copy(in,z,f.length());}
+                z.closeEntry();
+            }
+        }
+        return zip;
+    }
+    public void confirm()throws Exception{
+        JSONObject journal=new JSONObject(readState("journal"));
+        journal.put("dirty",false);
+        for(String key:new String[]{"reviews","sessions","examples","cards","session_metrics","review_examples","works"}){
+            JSONArray rows=journal.optJSONArray(key);
+            if(rows!=null)for(int n=0;n<rows.length();n++)rows.getJSONObject(n).put("_sent",true);
+        }
+        persist("journal",journal.toString());notice="Alterações salvas no computador.";
+    }
+    void finishTransfer(String msg){moving.set(false);runOnUiThread(()->web.evaluateJavascript("complete("+JSONObject.quote(msg)+")",null));}
+    void fail(Exception e){moving.set(false);runOnUiThread(()->web.evaluateJavascript("failed("+JSONObject.quote(e.getMessage()==null?"Falha na transferência. Confira o código e a rede.":e.getMessage())+")",null));}
+    @Override public void onBackPressed(){web.evaluateJavascript("goBack()",value->{if("false".equals(value))moveTaskToBack(true);});}
+    @Override protected void onPause(){web.evaluateJavascript("checkpoint()",null);super.onPause();}
+    @Override protected void onDestroy(){if(dict!=null)dict.close();web.destroy();super.onDestroy();}
+}
