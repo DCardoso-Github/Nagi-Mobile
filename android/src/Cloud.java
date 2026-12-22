@@ -26,10 +26,10 @@ final class Cloud {
         resolver=app.getContentResolver();
     }
     boolean connected(){return prefs.contains("tree");}
-    void pick(){
+    void pick(boolean create){
         if(app.moving.get())return;
         app.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-            .addFlags(FLAGS|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION|Intent.FLAG_GRANT_PREFIX_URI_PERMISSION),42);
+            .addFlags(FLAGS|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION|Intent.FLAG_GRANT_PREFIX_URI_PERMISSION),create?43:42);
     }
     private AtomicFile cache(String vault){
         return new AtomicFile(new File(app.getFilesDir(),"peers-"+UUID.fromString(vault)));
@@ -62,7 +62,7 @@ final class Cloud {
         return children(DocumentsContract.buildDocumentUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree)));
     }
     private String text(Uri uri,int max)throws IOException{
-        if(uri==null)throw new IOException("Escolha a pasta Nagi-Sync criada pelo computador.");
+        if(uri==null)throw new IOException("Escolha a pasta Nagi-Sync.");
         try(InputStream in=resolver.openInputStream(uri);ByteArrayOutputStream bytes=new ByteArrayOutputStream()){
             if(in==null)throw new IOException();
             byte[] buf=new byte[16384];int n;
@@ -73,13 +73,34 @@ final class Cloud {
             return bytes.toString("UTF-8");
         }
     }
-    void connect(Intent intent){
+    void connect(Intent intent,boolean create){
         if(!app.moving.compareAndSet(false,true))return;
         new Thread(()->{
             Uri tree=intent.getData();
             try{
                 if(connected())throw new IOException("Desconecte a pasta atual antes de trocar.");
                 Map<String,Uri> base=root(tree);
+                if(create){
+                    Uri dir=DocumentsContract.buildDocumentUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree));
+                    if(!base.isEmpty())throw new IOException();
+                    try(Cursor info=resolver.query(dir,new String[]{Document.COLUMN_DISPLAY_NAME},null,null,null)){
+                        if(info==null||!info.moveToFirst()||!"Nagi-Sync".equals(info.getString(0)))throw new IOException();
+                    }
+                    String id=UUID.randomUUID().toString();
+                    Uri marker=DocumentsContract.createDocument(resolver,dir,"application/octet-stream","vault.id");
+                    if(marker==null)throw new IOException();
+                    try(OutputStream out=resolver.openOutputStream(marker,"wt")){
+                        if(out==null)throw new IOException();
+                        out.write(id.getBytes(UTF_8));
+                    }
+                    if(!id.equals(text(root(tree).get("vault.id"),64)))throw new IOException();
+                }
+                if(!base.containsKey("devices")&&(create||base.size()==1&&base.containsKey("vault.id"))){
+                    Uri dir=DocumentsContract.buildDocumentUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree));
+                    UUID.fromString(text(root(tree).get("vault.id"),64).trim());
+                    DocumentsContract.createDocument(resolver,dir,Document.MIME_TYPE_DIR,"devices");
+                    base=root(tree);
+                }
                 String vault=UUID.fromString(text(base.get("vault.id"),64).trim()).toString();
                 if(!base.containsKey("devices"))throw new IOException("Sincronize primeiro no computador.");
                 resolver.takePersistableUriPermission(tree,FLAGS);
@@ -87,7 +108,7 @@ final class Cloud {
                 String device=prefs.getString(key,UUID.randomUUID().toString());
                 if(!prefs.edit().putString("tree",tree.toString()).putString("vault",vault).putString(key,device).commit())throw new IOException();
                 app.finishTransfer("Pasta conectada. Em Transferir, toque em Sincronizar agora.");
-            }catch(Exception e){app.fail(new IOException("Escolha a pasta Nagi-Sync já sincronizada, com acesso de leitura e gravação."));}
+            }catch(Exception e){app.fail(new IOException(create?"Crie e selecione uma pasta vazia chamada Nagi-Sync com permissão de gravação.":"Escolha a pasta Nagi-Sync já sincronizada, com acesso de leitura e gravação."));}
         }).start();
     }
     private JSONObject load(Uri file,String vault,String id)throws Exception{
@@ -107,6 +128,13 @@ final class Cloud {
                 JSONObject body=incoming.getJSONObject(i);
                 String id=body.getString("id");
                 if(!rows.has(id))rows.put(id,new JSONObject().put("clock",new JSONObject().put(device,1)).put("body",body));
+                else {
+                    JSONObject own=rows.getJSONObject(id), clock=own.getJSONObject("clock");
+                    if(clock.length()==1 && clock.has(device) && !own.getJSONObject("body").toString().equals(body.toString())){
+                        clock.put(device,clock.getLong(device)+1);
+                        own.put("body",body);
+                    }
+                }
             }
         }
         for(String table:new String[]{"works","reviews"}){

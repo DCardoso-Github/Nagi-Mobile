@@ -1,38 +1,68 @@
 import { changes, combine } from './sync.js'
 import { unzipSync, strFromU8 } from 'fflate'
 const $ = (q) => document.querySelector(q)
-const esc = (s) =>
-  String(s ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
+import { daily, defaults, groups, schedule, syllabus, preferences } from './study.js'
+import { btn, esc, icon, tabs, tile, tool, title, sections, options, select, dailyView } from './ui.js'
 const uid = () =>
   crypto.randomUUID?.() ||
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
 const num = (n) => Number(n).toLocaleString('pt-BR')
 const fmt = (s) => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0')
 const asset = (s) => (/^media\/[\w-]+\.[a-zA-Z0-9]{1,6}$/.test(s) ? s : '')
-const btn = (a, name, cls = '', i = '') =>
-  '<button class="' + cls + '" data-action="' + a + '" data-i="' + i + '">' + name + '</button>'
-const paths = {
-  review: 'M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5',
-  library: 'M3 4h7v16H3zM13 5l5-1 4 15-5 1z',
-  dict: 'M12 6C9 4 6 4 2 4v15q5-1 10 1 5-2 10-1V4q-6 0-10 2v14',
-  sync: 'M5 7h15l-4-4m3 14H4l4 4M20 7l-4 4M4 17l4-4',
-  sound: 'M2 9h4l5-5v16l-5-5H2zM15 8q4 4 0 8M18 5q7 7 0 14',
+let allCards = [],
+  shelf = [],
+  reviews = [],
+  stats,
+  selectedDeck,
+  editId,
+  filter,
+  activeLevel,
+  area = 'term'
+const openShelf = () => shelf.filter((w) => !log.trash[w.id])
+const byRecent = (a, b) => b.changed - a.changed
+const getGroups = () => groups(cards, disabled, log, reviews)
+const dueCount = () => getGroups().reduce((n, [, g]) => n + g.queue.length, 0)
+const cover = (w) =>
+  asset(w.cover) ||
+  asset(db.identifications?.find((x) => x.work === w.id)?.cover) ||
+  (w.kind === 'Mangá' && asset(w.path)
+    ? /\.(png|webp|jpe?g)$/.test(w.path)
+      ? w.path
+      : 'page/0/' + w.path
+    : '')
+const prefs = (d) => preferences(log, d)
+const art = (w) => (cover(w) ? '<img alt="" src="' + cover(w) + '">' : icon(w.kind))
+const sheet = (heading, body) => {
+  closeDialog()
+  $('#shade').hidden = false
+  $('#popup').setAttribute('aria-label', heading)
+  $('#popup').innerHTML =
+    '<div class="stack"><div class="row"><h2>' +
+    esc(heading) +
+    '</h2>' +
+    tool('close', 'close', 'Fechar') +
+    '</div>' +
+    body +
+    '</div>'
+  $('#popup').scrollTop = 0
 }
-const icon = (id) => '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + paths[id] + '"/></svg>'
-const tabs = { review: 'Revisar', library: 'Imersão', dict: 'Dicionário', sync: 'Transferir' }
-const tables = [
-  'cards',
-  'examples',
-  'reviews',
-  'review_examples',
-  'sessions',
-  'session_metrics',
-  'works',
-]
+const addWork = () => btn('add-work', icon('add') + 'Adicionar obra', 'primary')
+const create = () => btn('create', icon('add') + 'Criar cartão', 'primary')
+const unique = (rows) => [...new Map(rows.map((r) => [r.id, r])).values()]
+function applyPrefs() {
+  const p = log.prefs,
+    root = document.documentElement
+  root.dataset.theme = p.theme
+  root.classList.toggle('compact', !!p.compact)
+  root.style.setProperty('--ja', p.font === 'Com serifa' ? 'serif' : 'sans-serif')
+  root.style.setProperty('--dictionary-size', p.dictSize + 'px')
+  $('#theme').innerHTML = icon(dark() ? 'sun' : 'moon')
+  $('#settings').innerHTML = icon('settings')
+}
+const dark = () =>
+  log.prefs.theme === 'Escuro' ||
+  (log.prefs.theme === 'Sistema' && matchMedia('(prefers-color-scheme:dark)').matches)
+const tables = ['cards', 'examples', 'reviews', 'review_examples', 'sessions', 'session_metrics', 'works']
 let db = {},
   log = {},
   disabled = new Set(),
@@ -41,7 +71,7 @@ let db = {},
   works = [],
   sourceTitles = new Map(),
   page,
-  backPage = 'review',
+  typed = '',
   audio,
   queue = [],
   dayCount = 0,
@@ -52,7 +82,6 @@ let db = {},
   reader,
   locked = false,
   toastTimer
-const ready = () => cards.length || works.length
 function notify(s) {
   clearTimeout(toastTimer)
   $('#toast').hidden = false
@@ -60,13 +89,22 @@ function notify(s) {
   toastTimer = setTimeout(() => ($('#toast').hidden = true), 4500)
 }
 function pending() {
-  $('#pending').textContent = Nagi.updateReady?.() ? 'Atualização disponível' : log.dirty ? 'Envio pendente ↑' : 'No aparelho'
+  $('#pending').innerHTML =
+    icon(Nagi.updateReady?.() ? 'download' : 'sync') +
+    (Nagi.updateReady?.()
+      ? 'Atualizar'
+      : log.dirty
+        ? 'Envio pendente'
+        : Nagi.connected?.()
+          ? 'Nuvem'
+          : 'Local')
 }
-function store() {
-  log.dirty = true
-  if (!Nagi.store(JSON.stringify(log)))
-    notify('Não foi possível gravar. Verifique o espaço no aparelho.')
+function store(dirty = true) {
+  if (dirty) log.dirty = true
+  const saved = Nagi.store(JSON.stringify(log))
+  if (!saved) notify('Não foi possível gravar. Verifique o espaço no aparelho.')
   pending()
+  return saved
 }
 function init() {
   log = JSON.parse(Nagi.journal())
@@ -74,28 +112,63 @@ function init() {
     db[k] ??= []
     log[k] ??= []
   }
+  for (const key of [
+    'decks',
+    'edits',
+    'schedule',
+    'trash',
+    'stars',
+    'attach',
+    'paused',
+    'marks',
+    'mastery',
+    'priorities',
+    'sampleEdits',
+    'fragments',
+    'rich',
+  ])
+    log[key] ??= {}
+  log.prefs = { ...defaults, ...log.prefs }
+  log.library ??= []
+  log.hiddenDictionaries ??= []
+  applyPrefs()
   const cloud = JSON.parse(Nagi.cloudData?.() || '[]')
   const merged = combine(db, log, cloud)
-  cards = merged.cards
-  examples = merged.examples
+  allCards = merged.cards.map((c) => ({ ...c, ...log.edits[c.id] }))
+  cards = allCards.filter((c) => !log.trash[c.id])
+  examples = merged.examples.map((x) => ({ ...x, ...log.sampleEdits[x.id] }))
   disabled = merged.suspended
+  for (const [id, paused] of Object.entries(log.paused))
+    if (paused) disabled.add(id)
+    else disabled.delete(id)
+  reviews = unique([...db.reviews, ...cloud.flatMap((x) => x.reviews || []), ...log.reviews])
+  stats = daily({ sessions: unique([...db.sessions, ...log.sessions]), reviews })
   sourceTitles = new Map()
-  for (const source of [...cloud.flatMap(peer => peer.works || []), ...log.works, ...db.works]) {
+  for (const source of [...cloud.flatMap((peer) => peer.works || []), ...log.works, ...db.works]) {
     if (typeof source?.title === 'string' && source.title.trim()) sourceTitles.set(source.id, source.title)
   }
-  works = db.works.filter((w) => asset(w.path))
+  shelf = unique([...db.works, ...log.library])
+    .filter((w) => asset(w.path))
+    .map((w) => ({ ...w }))
   for (const record of log.works) {
-    const w = works.find((x) => x.id === record.id)
-    if (w)
-      Object.assign(w, { position: record.position, progress: record.progress, changed: record.changed })
+    const w = shelf.find((x) => x.id === record.id)
+    if (w) Object.assign(w, { position: record.position, progress: record.progress, changed: record.changed })
   }
+  for (const w of shelf) {
+    Object.assign(w, log.attach[w.id])
+    sourceTitles.set(w.id, w.title)
+  }
+  works = openShelf().sort(byRecent)
   pending()
 }
 async function boot() {
+  fetchingLevels = false
+  expanded = []
+  activeLevel = undefined
   try {
     db = await (await fetch('nagi.json', { cache: 'no-store' })).json()
     init()
-    go(cards.length ? 'review' : works.length ? 'library' : 'sync')
+    go('home')
   } catch (e) {
     $('#app').textContent = 'Não foi possível abrir a coleção. ' + e.message
   }
@@ -108,30 +181,59 @@ function delta() {
 function screen(key, html) {
   stopAudio()
   page = key
-  document.body.classList.toggle('focus', !tabs[key])
+  document.body.classList.toggle('focus', key === 'reading' || key === 'session')
+  document.body.dataset.page = key
   $('#nav').innerHTML = Object.entries(tabs)
-    .map(([k, v]) => btn(k, icon(k) + v, key === k ? 'active' : ''))
+    .map(([k, v]) =>
+      btn(
+        k,
+        icon(k) + v,
+        (key === k ? 'active ' : '') +
+          (k === 'more'
+            ? 'mobile-nav'
+            : ['home', 'library', 'review', 'cards'].includes(k)
+              ? ''
+              : 'tablet-nav'),
+      ),
+    )
     .join('')
   $('#app').innerHTML = '<div class="stack">' + html + '</div>'
   window.scrollTo(0, 0)
 }
 function stopAudio() {
+  Nagi.silence?.()
   if (audio) {
     audio.onended = audio.onerror = null
     audio.pause()
+    audio._disconnect?.()
     audio = null
   }
 }
-function speak(files) {
+function speak(files, tail = '') {
   stopAudio()
-  const [src, ...rest] = files.filter(f => asset(f) || (typeof f === 'string' && /^data:audio\/(ogg|mpeg);base64,/.test(f)))
-  if (!src) return
+  const [clip, ...rest] = files.filter(
+    (f) => asset(f?.src) || asset(f) || (typeof f === 'string' && /^data:audio\/(ogg|mpeg);base64,/.test(f)),
+  )
+  const src = clip?.src || clip
+  if (!src) return say(tail)
   const sound = (audio = new Audio(src))
   const next = () => {
-    if (audio === sound) speak(rest)
+    if (audio === sound) speak(rest, tail)
   }
+  sound.volume = log.prefs.volume / 100
+  sound.playbackRate = log.prefs.rate
+  if (log.prefs.normalize) balance(sound)
   sound.onended = sound.onerror = next
-  sound.play().catch(next)
+  if (clip?.src) {
+    sound.onloadedmetadata = () => {
+      if (audio !== sound) return
+      sound.currentTime = clip.start
+      sound.play().catch(next)
+    }
+    sound.ontimeupdate = () => {
+      if (sound.currentTime >= clip.end) next()
+    }
+  } else sound.play().catch(next)
 }
 function recording(c) {
   return asset(c.word_audio) || Nagi.pronunciation?.(c.term, c.reading || '')
@@ -149,17 +251,27 @@ function go(key) {
   if (locked) return
   closeDialog()
   finishSession()
+  init()
+  if (key === 'home') return home()
+  if (key === 'cards') return explorer()
+  if (key === 'settings') return settings()
+  if (key === 'tools') return toolsPage()
+  if (key === 'trash') return trashPage()
+  if (key === 'progress') return progressPage()
   if (key === 'review') return decks()
   if (key === 'library') return library()
   if (key === 'dict') return dictionary()
   screen(
     'sync',
-    '<h1>Transferir</h1><div class="split stack"><div class="stack"><section class="box stack"><div class="eyebrow">Nuvem</div><h2>Cartões e revisões</h2>' +
+    title('sync', 'Transferir') +
+      '<div class="split stack"><div class="stack"><section class="box stack"><div class="eyebrow">Nuvem</div><h2>Cartões e revisões</h2>' +
       (Nagi.connected?.()
         ? '<p class="hint">Pasta Nagi-Sync conectada. Sincronize depois de estudar para compartilhar cartões, exemplos e respostas.</p>' +
-          btn('cloud-sync', icon('sync') + ' Sincronizar agora', 'primary') + btn('cloud-off','Desconectar pasta')
-        : '<p class="hint">Escolha a pasta privada Nagi-Sync criada no computador. Use uma pasta disponível para leitura e gravação no aparelho.</p>' +
-          btn('cloud-pick','Conectar pasta', 'sub')) +
+          btn('cloud-sync', icon('sync') + ' Sincronizar agora', 'primary') +
+          btn('cloud-off', 'Desconectar pasta')
+        : '<p class="hint">Selecione a pasta privada Nagi-Sync no armazenamento compartilhado. Use uma pasta disponível para leitura e gravação no aparelho.</p>' +
+          btn('cloud-pick', 'Conectar pasta', 'sub') +
+          btn('cloud-new', 'Configurar nova pasta', 'link')) +
       '</section><div class="box stack"><div class="eyebrow">Computador e Android</div><h2>Conexão pela rede local</h2><p class="hint">No computador, abra Revisar → Transferir dados. Escolha enviar ou receber e use o código exibido.</p><label>Endereço<input id="address" placeholder="192.168.1.12:52120" autocomplete="off"></label><label>Código de uso único<input id="code" placeholder="Cole aqui a conexão" autocomplete="off" autocapitalize="none" spellcheck="false"></label>' +
       btn('connect', 'Conectar', 'primary') +
       '<p role="status" id="status" class="hint"></p></div></div><div class="stack"><div class="box stack"><h2>Minha coleção</h2><p>' +
@@ -176,14 +288,16 @@ function go(key) {
         : 'Um novo pacote substitui a seleção deste aparelho. Os dicionários permanecem até você enviar outros.') +
       '</p>' +
       btn('file', 'Abrir arquivo .nagi', 'sub') +
-      '</div><section class="box stack"><div class="eyebrow">Nagi Mobile ' + esc(Nagi.version?.()) +
+      '</div><section class="box stack"><div class="eyebrow">Nagi Mobile ' +
+      esc(Nagi.version?.()) +
       '</div><h2>Atualizações</h2><label class="auto"><input type="checkbox" id="auto-update" ' +
       (Nagi.automatic?.() ? 'checked' : '') +
       '>Baixar novas versões automaticamente</label><small role="status" id="update-status"></small>' +
-      btn('update','Verificar atualizações','sub') + '</section></div></div>',
+      btn('update', 'Verificar atualizações', 'sub') +
+      '</section></div></div>',
   )
   window.updateStatus()
-  $('#auto-update').onchange = e => Nagi.toggleAutomatic(e.target.checked)
+  $('#auto-update').onchange = (e) => Nagi.toggleAutomatic(e.target.checked)
   $('#code').oninput = () => {
     const parts = $('#code').value.trim().split(/\s+/)
     if (parts.length === 2) {
@@ -211,109 +325,208 @@ function connect() {
   Nagi.connect(code, delta())
 }
 function decks() {
-  const now = Date.now()
-  const groups = new Map()
-  for (const c of cards) {
-    if (!groups.has(c.deck)) groups.set(c.deck, { total: 0, queue: [] })
-    const g = groups.get(c.deck)
-    g.total++
-    if (c.due <= now && !disabled.has(c.id)) g.queue.push(c)
-  }
-  const items = Array.from(groups.entries()).sort(([a], [b]) => a.localeCompare(b))
-  let total = 0
+  const items = getGroups()
+  const total = items.reduce((sum, [, g]) => sum + g.queue.length, 0)
   const list = items
-    .map(([name, g], i) => {
-      total += g.queue.length
-      return (
-        '<button class="deck" data-action="begin" data-i="' +
+    .map(
+      ([name, g], i) =>
+        '<article class="deckrow"><button class="deck" data-action="begin" data-i="' +
         i +
         '" ' +
         (!g.queue.length ? 'disabled' : '') +
-        '><span>' +
+        '><i>' +
+        icon('cards') +
+        '</i><span>' +
         esc(name.replaceAll('::', ' › ')) +
         '<small>' +
         num(g.total) +
         (g.total === 1 ? ' cartão' : ' cartões') +
         '</small></span><span class="num">' +
         num(g.queue.length) +
-        '</span></button>'
-      )
-    })
+        '</span></button>' +
+        tool('deck-options', 'options', 'Configurar ' + name, i) +
+        '</article>',
+    )
     .join('')
   screen(
     'review',
-    '<div class="row"><h1>Revisar</h1><small>' +
+    title('review', 'Revisar', create()) +
+      '<div class="box row summary"><div><small>Disponíveis agora</small><h2>' +
       num(total) +
-      (total === 1 ? ' disponível' : ' disponíveis') +
-      '</small></div><div class="decks">' +
-      (list ||
-        '<p>Crie seu primeiro cartão ou envie um baralho pelo computador.</p>' +
-          btn('sync', 'Transferir dados', 'primary')) +
-      '</div>' + btn('create','＋ Criar cartão','sub'),
+      (total === 1 ? ' cartão' : ' cartões') +
+      '</h2></div>' +
+      (total
+        ? btn('study-all', icon('play') + 'Revisar tudo', 'primary')
+        : btn('progress', 'Estudar JLPT', 'sub')) +
+      '</div>' +
+      '<div class="row"><h2>Baralhos</h2>' +
+      btn('new-deck', icon('add') + 'Novo baralho', 'link') +
+      '</div><div class="decks">' +
+      (list || '<p class="box hint">Crie seu primeiro cartão ou escolha um tópico de estudo no JLPT.</p>') +
+      '</div>' +
+      '<div class="shortcuts">' +
+      tile('cards', 'cards', 'Explorar cartões') +
+      tile('pref', 'options', 'Opções gerais', '', 2) +
+      tile('batch', 'folder', 'Importar cartões') +
+      tile('sync', 'sync', 'Transferir') +
+      '</div>',
   )
   $('#app')._decks = items
 }
 function grade(grade) {
   if (!$('#rate') || !queue.length) return
-  const c = queue.shift(),
+  const c = queue[0],
     now = Date.now(),
     id = uid()
-  // Local estimate until the computer replays the votes with the desktop scheduler.
-  const days = grade === 1 ? 0 : Math.max(1, Math.round((c.stability || 1) * 1.8))
-  c.due = now + (days ? days * 86400000 : 60000)
+  const result = schedule(c, log.schedule[c.id], prefs(c.deck), grade, now)
+  const prior = log.schedule[c.id]
+  log.schedule[c.id] = result
   log.reviews.push({
     id,
     card: c.id,
     stamp: now,
     grade,
-    duration: Math.min(600000, now - started),
-    interval: days,
-    due: c.due,
-    stability: c.stability || 0,
-    difficulty: c.difficulty || 0,
+    duration: Math.max(0, Math.min(600000, now - started)),
+    interval: result.scheduled_days,
+    due: +result.due,
+    stability: result.stability,
+    difficulty: result.difficulty,
     fast: 0,
+    newCard: !c.reps,
   })
   if (ex) log.review_examples.push({ review: id, example: ex.id })
+  if (!store()) {
+    log.reviews.pop()
+    if (ex) log.review_examples.pop()
+    log.schedule[c.id] = prior
+    return
+  }
+  queue.shift()
   dayCount++
-  store()
   question()
 }
+function playCard(c, sample) {
+  const word = recording(c),
+    voice = asset(sample?.voice) || log.fragments[sample?.id]
+  if (word || voice) speak([word, voice], !voice && sample?.sentence !== c.term ? sample?.sentence : '')
+  else say(sample?.sentence || c.term)
+}
+function say(text) {
+  if (text && log.prefs.tts) Nagi.speak?.(text, log.prefs.rate)
+  else if (text) notify('Ative a voz japonesa em Pronúncia e áudio.')
+}
+window.voiceUnavailable = () =>
+  notify('Confira se há uma voz japonesa instalada nas configurações de fala do Android.')
 function highlight(sentence, target, offset) {
   if (!target) return esc(sentence)
   const i = sentence.startsWith(target, offset) ? offset : sentence.indexOf(target)
   return i < 0
     ? esc(sentence)
-    : esc(sentence.slice(0, i)) +
-        '<mark>' +
-        esc(target) +
-        '</mark>' +
-        esc(sentence.slice(i + target.length))
+    : esc(sentence.slice(0, i)) + '<mark>' + esc(target) + '</mark>' + esc(sentence.slice(i + target.length))
 }
 // Keep dictionary line breaks and examples while escaping all imported text.
 function definition(text) {
-  return String(text || '').split(/\r?\n/).filter(line => line.trim()).map((raw) => {
-    const line = raw.trim()
-    const sense = line.match(/^([①-⑳])\s*(.+)$/u)
-    if (sense) return '<div class="sense"><span>' + (sense[1].codePointAt(0) - 0x245f) + '</span><div>' + esc(sense[2]) + '</div></div>'
-    if (/^「/.test(line)) return '<div class="usage">' + esc(line) + '</div>'
-    if (/^［[^］]+］/.test(line) || /【.+】$/.test(line)) return '<div class="reading">' + esc(line) + '</div>'
-    return '<div>' + esc(line) + '</div>'
-  }).join('')
+  return String(text || '')
+    .split(/\r?\n/)
+    .filter((line) => line.trim())
+    .map((raw) => {
+      const line = raw.trim()
+      const sense = line.match(/^([①-⑳])\s*(.+)$/u)
+      if (sense)
+        return (
+          '<div class="sense"><span>' +
+          (sense[1].codePointAt(0) - 0x245f) +
+          '</span><div>' +
+          esc(sense[2]) +
+          '</div></div>'
+        )
+      if (/^「/.test(line)) return '<div class="usage">' + esc(line) + '</div>'
+      if (/^［[^］]+］/.test(line) || /【.+】$/.test(line))
+        return '<div class="reading">' + esc(line) + '</div>'
+      return '<div>' + esc(line) + '</div>'
+    })
+    .join('')
+}
+function cleanRich(html) {
+  // Keep text and formatting only, including after backup restoration.
+  const doc = document.createElement('template')
+  doc.innerHTML = html
+  function render(n) {
+    if (n.nodeType === 3) return esc(n.textContent)
+    if (n.localName === 'br') return '<br>'
+    const body = Array.from(n.childNodes, render).join('')
+    if (['b', 'strong', 'u', 's', 'em', 'i', 'strike', 'li', 'ul', 'ol', 'p', 'mark'].includes(n.localName))
+      return '<' + n.localName + '>' + body + '</' + n.localName + '>'
+    if (n.localName === 'div' || n.localName === 'span') {
+      const cls = ['sense', 'usage', 'reading'].find((c) => n.classList.contains(c))
+      return '<' + n.localName + (cls ? ' class="' + cls + '"' : '') + '>' + body + '</' + n.localName + '>'
+    }
+    return body
+  }
+  return render(doc.content)
+}
+function displayDefinition(c) {
+  const rich = log.rich[c.id]
+  return rich && rich.plain === c.definition ? cleanRich(rich.html) : definition(c.definition)
+}
+function fillDefinition(text, card) {
+  const el = $('#definition')
+  el.innerHTML = card ? displayDefinition(card) : definition(text)
+  el._original = text
+  el._changed = false
+  el.oninput = () => (el._changed = true)
+  el.ondrop = (e) => e.preventDefault()
+  el.onpaste = (e) => {
+    e.preventDefault()
+    document.execCommand('insertText', false, e.clipboardData.getData('text/plain'))
+  }
+}
+const toolbar = () =>
+  '<div class="editor"><div class="toolbar">' +
+  [
+    ['bold', '<b>G</b>', 'Negrito'],
+    ['italic', '<em>I</em>', 'Itálico'],
+    ['underline', '<u>S</u>', 'Sublinhado'],
+    ['strikeThrough', '<s>S</s>', 'Tachado'],
+    ['insertUnorderedList', '•', 'Lista'],
+    ['insertOrderedList', '1.', 'Lista numerada'],
+    ['removeFormat', 'Tx', 'Limpar formatação'],
+  ]
+    .map(
+      ([command, text, label]) =>
+        '<button aria-label="' + label + '" data-format="' + command + '">' + text + '</button>',
+    )
+    .join('') +
+  '</div><div role="textbox" aria-label="Definição" class="meaning" contenteditable="true" spellcheck="false" id="definition"></div></div>'
+document.addEventListener('pointerdown', (e) => {
+  const button = e.target.closest('[data-format]')
+  if (!button || !$('#definition')) return
+  e.preventDefault()
+  $('#definition').focus()
+  document.execCommand(button.dataset.format, false)
+})
+function saveFormat(id, plain) {
+  const field = $('#definition')
+  if (field._changed) log.rich[id] = { plain, html: cleanRich(field.innerHTML) }
+  else if (log.rich[id]?.plain !== plain) delete log.rich[id]
 }
 function question(answer = false, step = 0) {
   const c = queue[0]
   if (!c) {
-    decks()
+    go('review')
     return notify(dayCount + (dayCount === 1 ? ' resposta registrada.' : ' respostas registradas.'))
   }
   if (!answer) {
     started = Date.now()
+    typed = ''
     idx = 0
   }
   const samples = examples.filter((e) => e.card === c.id)
   idx = (idx + step + samples.length) % (samples.length || 1)
   ex = samples[idx]
   const sentence = ex ? highlight(ex.sentence, ex.target, ex.offset16) : ''
+  const p = prefs(c.deck)
+  if (answer && !step) typed = $('#typed')?.value.trim() || ''
   const grammar = c.kind === 'grammar'
   const more =
     answer && samples.length > 1
@@ -328,26 +541,39 @@ function question(answer = false, step = 0) {
         '</div>'
       : ''
   const translation = ex && db.anki_context?.find((x) => x.example === ex.id)?.translation
-  const readingAudio = answer && !grammar && recording(c)
-  const showAudio = answer && (readingAudio || asset(ex?.voice))
+  const showAudio =
+    answer &&
+    (log.prefs.tts || asset(c.word_audio) || asset(ex?.voice) || log.fragments[ex?.id] || Nagi.hasVoice?.())
   const origin = ex && sourceTitles.get(ex.work)
   const image = answer && asset(ex?.image)
-  const label = answer || !sentence || grammar
-    ? '<div class="headword" lang="ja">' +
-      (answer && c.reading && c.reading !== c.term ? '<b>' + esc(c.reading) + '</b>' : '') +
-      '<div class="term">' + esc(c.term) + '</div>' +
-      (showAudio ? btn('audio', icon('sound') + ' Ouvir', 'listen') : '') + '</div>'
-    : ''
+  const label =
+    answer || !sentence || grammar || p.front !== 'Frase'
+      ? '<div class="headword" lang="ja">' +
+        (answer && c.reading && c.reading !== c.term ? '<b>' + esc(c.reading) + '</b>' : '') +
+        '<div class="term">' +
+        esc(!answer && p.front === 'Leitura' ? c.reading || c.term : c.term) +
+        '</div>' +
+        (showAudio ? btn('audio', icon('sound') + ' Ouvir', 'listen') : '') +
+        '</div>'
+      : ''
   const content =
-    '<div class="context' + (image ? ' illustrated' : '') + '">' + label +
-    (image ? '<img src="' + image + '" alt="Cena da obra">' : '') + '</div>' +
-    (sentence ? '<div lang="ja" class="jp">' + sentence + '</div>' : '') +
+    '<div class="context' +
+    (image ? ' illustrated' : '') +
+    '">' +
+    label +
+    (image ? '<img src="' + image + '" alt="Cena da obra">' : '') +
+    '</div>' +
+    (sentence && (answer || p.front === 'Frase') ? '<div lang="ja" class="jp">' + sentence + '</div>' : '') +
     (answer && translation ? '<small>' + esc(translation) + '</small>' : '') +
     (answer && origin ? '<small class="origin">' + esc(origin) + '</small>' : '') +
     more +
-    (answer ? '<div class="line meaning">' +
-      (c.source ? '<span class="dictionary">' + esc(c.source) + '</span>' : '') +
-      '<div lang="ja">' + definition(c.definition) + '</div></div>' : '')
+    (answer
+      ? '<div class="line meaning">' +
+        (c.source ? '<span class="dictionary">' + esc(c.source) + '</span>' : '') +
+        '<div lang="ja">' +
+        displayDefinition(c) +
+        '</div></div>'
+      : '')
   screen(
     'session',
     '<div class="row">' +
@@ -357,113 +583,873 @@ function question(answer = false, step = 0) {
       (queue.length === 1 ? ' restante' : ' restantes') +
       '</small>' +
       btn('inspect', icon('dict') + ' Consultar') +
-      '</div><section class="box card stack' + (answer ? ' revealed' : '') + '"><small>' +
+      '</div><section class="box card stack' +
+      (answer ? ' revealed' : '') +
+      '"><small>' +
       esc(c.deck.replaceAll('::', ' › ')) +
       '</small>' +
       content +
+      (p.writing && !answer
+        ? '<label>Sua resposta<input id="typed" autocomplete="off" lang="ja"></label>'
+        : typed
+          ? '<p lang="ja">Sua resposta · ' + esc(typed) + '</p>'
+          : '') +
       '</section><div class="actions">' +
       (answer
-        ? '<span id="rate" hidden></span>' + btn('again', 'Errei', 'again') + btn('good', 'Bom', 'good')
+        ? '<span id="rate" hidden></span>' +
+          btn('again', 'Errei', 'again') +
+          (p.grades === 'Quatro' ? btn('hard', 'Difícil', 'sub') : '') +
+          btn('good', 'Bom', 'good') +
+          (p.grades === 'Quatro' ? btn('easy', 'Fácil', 'sub') : '')
         : btn('answer', 'Mostrar resposta', 'primary')) +
       '</div>',
   )
-  if (answer && !grammar && !step) speak([readingAudio, asset(ex?.voice)])
+  if (answer && p.auto && !step) playCard(c, ex)
+}
+function home() {
+  const w = works.find((w) => w.status === 'Em andamento') || works[0]
+  const active = works.filter((item) => item !== w && item.status === 'Em andamento').slice(0, 4)
+  const heading = title('home', 'Início', addWork())
+  const due = dueCount()
+  const hero = w
+    ? '<section class="hero">' +
+      (cover(w) ? '<div class="backdrop" style="background-image:url(' + cover(w) + ')"></div>' : '') +
+      '<div><span class="badge">' +
+      icon(w.kind) +
+      esc(w.kind) +
+      '</span><h2 lang="ja">' +
+      esc(w.title) +
+      '</h2><p>' +
+      esc(w.progress || w.status) +
+      '</p>' +
+      btn(
+        'read',
+        icon('play') + (w.position || w.progress ? 'Continuar' : 'Abrir'),
+        'resume',
+        works.indexOf(w),
+      ) +
+      '</div><div class="cover">' +
+      art(w) +
+      '</div></section>'
+    : '<section class="hero welcome"><div><span class="badge">' +
+      icon('library') +
+      'Biblioteca</span><h2>Estude japonês no seu ritmo</h2><p>Abra um livro, um mangá ou uma gravação para começar.</p>' +
+      btn('import', icon('folder') + 'Escolher arquivos', 'resume', 'library') +
+      '</div>' +
+      icon('Novel') +
+      '</section>'
+  screen(
+    'home',
+    heading +
+      '<div class="dashboard">' +
+      hero +
+      dailyView(stats, log.prefs.goal, due) +
+      '</div>' +
+      (active.length
+        ? '<div class="row"><h2>Em andamento</h2>' +
+          btn('library', 'Ver biblioteca' + icon('next'), 'link') +
+          '</div><div class="ongoing">' +
+          active
+            .map((item) =>
+              btn(
+                'read',
+                '<div class="cover">' +
+                  art(item) +
+                  '</div><span><small>' +
+                  icon(item.kind) +
+                  esc(item.kind) +
+                  '</small><b lang="ja">' +
+                  esc(item.title) +
+                  '</b><small>' +
+                  esc(item.progress || item.status) +
+                  '</small><em>Retomar ' +
+                  icon('arrow') +
+                  '</em></span>',
+                'current',
+                works.indexOf(item),
+              ),
+            )
+            .join('') +
+          '</div>'
+        : '') +
+      '<h2 class="section">Acesso rápido</h2><div class="shortcuts">' +
+      tile('create', 'create', 'Criar cartão') +
+      tile('dict', 'dict', 'Dicionário') +
+      tile('review', 'review', 'Revisar', due ? due + ' na fila' : 'Baralhos') +
+      tile('progress', 'study', 'Estudar JLPT', log.prefs.level) +
+      '</div>',
+  )
 }
 function library() {
   screen(
     'library',
-    '<div class="row"><h1>Imersão</h1><small>' +
-      works.length +
-      (works.length === 1 ? ' obra' : ' obras') +
-      '</small></div>' +
+    title('library', 'Biblioteca', addWork()) +
       (works.length
-        ? '<div class="grid">' +
-          works
-            .map((w, i) => {
-              const cover =
-                asset(w.cover) || asset(db.identifications?.find((r) => r.work === w.id)?.cover)
-              return btn(
-                'read',
-                '<div class="cover">' +
-                  (cover ? '<img alt="" src="' + cover + '">' : icon('library')) +
-                  '</div><span>' +
-                  esc(w.title) +
-                  '</span><small>' +
-                  esc(w.kind + ' · ' + (w.progress || 'Abrir')) +
-                  '</small>',
-                'work',
-                i,
-              )
-            })
-            .join('') +
-          '</div>'
-        : '<div class="box stack">Selecione arquivos de obras ao enviar a coleção pelo computador.' +
-          btn('sync', 'Transferir dados', 'primary') +
+        ? '<div class="search">' +
+          icon('search') +
+          '<input id="query" type="search" placeholder="Buscar na biblioteca" aria-label="Buscar na biblioteca"></div><div class="filters">' +
+          select(
+            'kind',
+            [['', 'Todos os tipos'], ...[...new Set(works.map((w) => w.kind))].map((k) => [k, k])],
+            '',
+            'Formato',
+          ) +
+          select(
+            'order',
+            [
+              ['recent', 'Recentes'],
+              ['title', 'Título'],
+              ['star', 'Favoritos'],
+              ['done', 'Concluídos'],
+            ],
+            '',
+            'Ordenação',
+          ) +
+          '</div><div class="grid" id="shelf"></div>'
+        : '<div class="box stack"><h2>Monte sua biblioteca</h2><p class="hint">Escolha um ou mais arquivos no aparelho. Você pode associar uma capa, legenda ou narração depois.</p>' +
+          tile('import', 'folder', 'Selecionar arquivos', 'EPUB, CBZ, PDF, vídeo e áudio', 'library') +
           '</div>'),
+  )
+  if (!works.length) return
+  const draw = () => {
+    const mode = $('#order').value,
+      q = $('#query').value.trim().toLowerCase()
+    const list = works.filter(
+      (w) =>
+        w.title.toLowerCase().includes(q) &&
+        (!$('#kind').value || w.kind === $('#kind').value) &&
+        (mode !== 'star' || log.stars[w.id]) &&
+        (mode !== 'done' || w.status === 'Concluída'),
+    )
+    if (mode === 'title') list.sort((a, b) => a.title.localeCompare(b.title, 'ja'))
+    $('#shelf').innerHTML =
+      list
+        .map((w) => {
+          const i = works.indexOf(w)
+          return (
+            '<article>' +
+            btn(
+              'read',
+              '<div class="cover">' + art(w) + '</div><span lang="ja">' + esc(w.title) + '</span>',
+              'work',
+              i,
+            ) +
+            '<div class="row"><small>' +
+            (log.stars[w.id] ? '★ ' : '') +
+            esc(w.kind) +
+            '</small>' +
+            tool('work', 'more', 'Gerenciar ' + w.title, i) +
+            '</div><small>' +
+            esc(w.status === 'Concluída' ? w.status : w.progress) +
+            '</small></article>'
+          )
+        })
+        .join('') || '<p class="hint">Nenhum resultado.</p>'
+  }
+  $('#query').oninput = $('#order').onchange = $('#kind').onchange = draw
+  draw()
+}
+function manageWork(i) {
+  const w = works[i]
+  sheet(
+    'Detalhes da obra',
+    '<label>Título<input id="work-title" value="' +
+      esc(w.title) +
+      '" maxlength="240"></label>' +
+      select(
+        'work-state',
+        ['Em andamento', 'Concluída', 'Pausada'].map((v) => [v, v]),
+        w.status,
+        'Estado',
+      ) +
+      '<label class="auto"><input type="checkbox" id="favorite" ' +
+      (log.stars[w.id] ? 'checked' : '') +
+      '>Favorita</label>' +
+      btn('save-work', 'Salvar alterações', 'primary', i) +
+      '<div class="list">' +
+      tile('cover', 'library', w.cover ? 'Trocar capa' : 'Adicionar capa', 'JPG, PNG ou WebP', i) +
+      (['Vídeo', 'Escuta'].includes(w.kind)
+        ? tile('subtitle', 'text', w.subtitle ? 'Trocar legenda' : 'Vincular legenda', 'SRT ou VTT', i)
+        : '') +
+      (w.kind === 'Novel' ? tile('narration', 'audio', 'Vincular audiolivro', 'Narração local', i) : '') +
+      '</div>' +
+      btn('trash-work', icon('trash') + 'Mover para a lixeira', 'again', i),
+  )
+}
+function workRecord(w) {
+  const { id, title, kind, position, progress, status, changed } = w
+  return { id, title, kind, position, progress, status, changed, path: '', cover: '', subtitle: '' }
+}
+window.fileProgress = () => {
+  locked = true
+  notify('Processando arquivos…')
+}
+window.filesDone = (kind, data, message) => {
+  locked = false
+  const rows = JSON.parse(data)
+  if (kind === 'library') {
+    for (const row of rows) {
+      const w = { ...row, position: 0, progress: '', status: 'Em andamento', cover: '', subtitle: '' }
+      log.library.push(w)
+      log.works.push(workRecord(w))
+    }
+    store(false)
+    go('library')
+  } else if (['subtitle', 'narration', 'cover'].includes(kind)) {
+    for (const row of rows) (log.attach[row.work] ??= {})[kind] = row.path
+    store(false)
+    go('library')
+  } else if (kind === 'dictionary') go('dict')
+  notify(
+    message ||
+      (kind === 'library'
+        ? rows.length + (rows.length === 1 ? ' obra adicionada.' : ' obras adicionadas.')
+        : 'Arquivo vinculado.'),
+  )
+}
+function settings() {
+  screen(
+    'settings',
+    title('settings', 'Configurações') +
+      '<div class="columns"><section class="list">' +
+      sections
+        .slice(0, 4)
+        .map(([id, label, hint], i) => tile('pref', id, label, hint, i))
+        .join('') +
+      '</section><section class="list">' +
+      sections
+        .slice(4)
+        .map(([id, label, hint], i) => tile('pref', id, label, hint, i + 4))
+        .join('') +
+      tile('dict', 'dict', 'Dicionários', 'Importação e fontes de consulta') +
+      tile('tools', 'data', 'Dados e backup', 'Arquivos, restauração e lixeira') +
+      tile('sync', 'sync', 'Sincronização e atualizações', 'Nagi Mobile ' + (Nagi.version?.() || '')) +
+      tile('notices', 'info', 'Créditos e licenças') +
+      '</section></div>',
+  )
+}
+function batchImport() {
+  const names = [...new Set([log.prefs.defaultDeck, ...Object.keys(log.decks), ...cards.map((c) => c.deck)])]
+  sheet(
+    'Importar cartões',
+    '<p class="hint">Cole linhas de uma planilha com as colunas palavra, leitura, definição e frase. Separe as colunas com tabulação. A frase é opcional.</p>' +
+      '<label>Baralho' +
+      select(
+        'batch-deck',
+        names.map((v) => [v, v]),
+        names[0],
+        'Baralho',
+      ) +
+      '</label><label>Cartões<textarea id="batch" rows="8"></textarea></label>' +
+      '<p id="batch-info" class="hint"></p>' +
+      btn('batch-save', 'Importar cartões', 'primary'),
+  )
+  const input = $('#batch')
+  const parse = () => {
+    let skipped = 0
+    const seen = new Set(cards.map((c) => JSON.stringify([c.term, c.reading, c.definition, c.deck])))
+    const deck = $('#batch-deck').value
+    const rows = []
+    for (const row of input.value.split(/\r?\n/)) {
+      const fields = row.split('\t').map((v) => v.trim())
+      const [term, read, definition, sentence] = fields
+      const reading = read || term,
+        key = JSON.stringify([term, reading, definition, deck])
+      if (!row.trim()) continue
+      if (
+        !term ||
+        !definition ||
+        fields.length > 4 ||
+        term.length > 180 ||
+        seen.has(key) ||
+        (/^(palavra|termo)$/i.test(term) && /^leitura$/i.test(read))
+      ) {
+        skipped++
+        continue
+      }
+      rows.push({ term, reading, definition, sentence: sentence || term, deck })
+      seen.add(key)
+    }
+    $('#batch-info').textContent =
+      rows.length > 2000
+        ? 'Importe até 2.000 cartões por vez.'
+        : rows.length + ' para importar · ' + skipped + ' inválidos ou repetidos'
+    $('[data-action=batch-save]').disabled = !rows.length || rows.length > 2000
+    input._rows = rows
+  }
+  input.oninput = $('#batch-deck').onchange = parse
+  parse()
+}
+function importCards() {
+  const rows = $('#batch')._rows,
+    now = Date.now()
+  if (!rows.length || rows.length > 2000) return
+  if (!log.works.some((w) => w.id === mobileSource.id)) log.works.push({ ...mobileSource })
+  for (const { term, reading, definition, sentence, deck } of rows) {
+    const id = uid(),
+      target = sentence.includes(term) ? term : sentence
+    log.cards.push({
+      id,
+      term,
+      reading,
+      deck,
+      definition,
+      sense: 'android:' + id,
+      kind: 'term',
+      mastery: '',
+      created: now,
+      word_audio: '',
+      word_synth: 0,
+      source: 'Importado',
+      due: 0,
+      reps: 0,
+      last_review: 0,
+      stability: null,
+      difficulty: null,
+      fast: null,
+    })
+    log.examples.push({
+      id: uid(),
+      card: id,
+      work: mobileSource.id,
+      sentence,
+      target,
+      offset16: sentence.indexOf(target),
+      pos: 0,
+      image: '',
+      voice: '',
+      synth: 0,
+      created: now,
+    })
+  }
+  if (!store()) {
+    init()
+    return
+  }
+  go('cards')
+  notify('Importação concluída.')
+}
+function toolsPage() {
+  screen(
+    'tools',
+    title('tools', 'Ferramentas') +
+      '<div class="columns"><section class="stack"><h2>Importar</h2><div class="list">' +
+      tile('batch', 'cards', 'Importar cartões', 'Colar de uma planilha') +
+      tile('import', 'library', 'Adicionar obras', 'Arquivos do aparelho', 'library') +
+      tile('import', 'dict', 'Instalar dicionário', 'Pacote Yomitan em ZIP', 'dictionary') +
+      tile('file', 'download', 'Carregar pacote .nagi', 'Coleção, dicionários ou pronúncias') +
+      tile(
+        'library',
+        'audio',
+        'Vincular arquivos',
+        'Abra o menu da obra para escolher uma capa, narração ou legenda.',
+      ) +
+      '</div></section><section class="stack"><h2>Minha coleção</h2><div class="list">' +
+      tile('import', 'data', 'Criar backup', 'Cartões, mídias, dicionários e preferências', 'backup') +
+      tile('restore', 'backup', 'Restaurar backup', 'Selecionar arquivo .nagibak') +
+      tile('sync', 'sync', 'Transferir dados', 'Nuvem ou rede local') +
+      tile('trash', 'trash', 'Lixeira', 'Recuperar cartões e obras') +
+      '</div></section></div>',
+  )
+}
+function trashPage() {
+  const items = [...allCards, ...shelf].filter((c) => log.trash[c.id])
+  screen(
+    'trash',
+    title('trash', 'Lixeira') +
+      '<div class="list">' +
+      (items
+        .map((c, i) => tile('recover', 'backup', c.title || c.term, 'Restaurar · ' + (c.deck || c.kind), i))
+        .join('') || '<p class="empty">A lixeira está vazia.</p>') +
+      '</div>',
+  )
+  $('#app')._trash = items
+}
+function explorer() {
+  const used = new Set(cards.map((c) => c.id))
+  const sources = [
+    ...new Set(
+      examples
+        .filter((e) => used.has(e.card) && sourceTitles.has(e.work) && e.work !== mobileSource.id)
+        .map((e) => e.work),
+    ),
+  ]
+  const folders = [...new Set(cards.map((c) => c.deck))].sort()
+  const workCards = new Map()
+  for (const e of examples) {
+    if (!workCards.has(e.work)) workCards.set(e.work, new Set())
+    workCards.get(e.work).add(e.card)
+  }
+  screen(
+    'cards',
+    title('cards', 'Cartões', create()) +
+      '<div class="search">' +
+      icon('search') +
+      '<input type="search" id="query" aria-label="Buscar cartões" placeholder="Palavra, leitura ou definição"></div><div class="filters">' +
+      select('folder', [['', 'Baralhos'], ...folders.map((k) => [k, k])], '', 'Baralho') +
+      select(
+        'status',
+        ['Todos', 'Novos', 'A revisar', 'Suspensos'].map((k) => [k, k]),
+        'Todos',
+        'Situação',
+      ) +
+      (sources.length
+        ? select(
+            'work-filter',
+            [['', 'Obras'], ...sources.map((id) => [id, sourceTitles.get(id)])],
+            '',
+            'Obra',
+          )
+        : '') +
+      '</div><div id="results" class="stack"></div>',
+  )
+  const draw = (offset = 0) => {
+    const q = $('#query').value.trim().toLowerCase(),
+      deck = $('#folder').value,
+      work = $('#work-filter')?.value,
+      st = $('#status').selectedIndex
+    const list = cards
+      .filter(
+        (c) =>
+          (!work || workCards.get(work).has(c.id)) &&
+          (!deck || deck === c.deck) &&
+          (!st ||
+            (st === 3
+              ? disabled.has(c.id)
+              : !disabled.has(c.id) && (st === 1 ? !c.reps : c.reps && c.due <= Date.now()))) &&
+          (!q || [c.term, c.reading, c.definition].some((v) => v?.toLowerCase().includes(q))),
+      )
+      .sort((a, b) => b.created - a.created)
+    const visible = list.slice(offset, offset + 36)
+    $('#results').innerHTML =
+      pager(list.length, offset, 'cartão', 'cartões') +
+      '<section class="list">' +
+      (visible
+        .map((c) =>
+          tile(
+            'view-card',
+            c.kind === 'grammar' ? 'language' : 'cards',
+            c.term + (c.term !== c.reading ? '  ·  ' + c.reading : ''),
+            c.deck +
+              '  ·  ' +
+              (disabled.has(c.id)
+                ? 'Suspenso'
+                : !c.reps
+                  ? 'Novo'
+                  : c.due <= Date.now()
+                    ? 'A revisar'
+                    : 'Em revisão'),
+            cards.indexOf(c),
+          ),
+        )
+        .join('') || '<p class="empty">Nenhum cartão encontrado.</p>') +
+      '</section>'
+  }
+  filter = draw
+  for (const el of document.querySelectorAll('#app input,#app select')) el.oninput = () => draw()
+  draw()
+}
+function pager(total, offset, single, many) {
+  return (
+    '<div class="row"><small>' +
+    (total > 36 ? offset + 1 + '–' + Math.min(offset + 36, total) + ' de ' : '') +
+    num(total) +
+    ' ' +
+    (total === 1 ? single : many) +
+    '</small><div class="row">' +
+    (offset > 0 ? tool('page', 'back', 'Página anterior', offset - 36) : '') +
+    (offset + 36 < total ? tool('page', 'arrow', 'Próxima página', offset + 36) : '') +
+    '</div></div>'
+  )
+}
+function cardDetails(i) {
+  const c = cards[i],
+    samples = examples.filter((e) => e.card === c.id)
+  sheet(
+    c.term,
+    '<div class="row"><b lang="ja">' +
+      esc(c.reading) +
+      '</b>' +
+      btn('listen-card', icon('sound') + 'Ouvir', 'sub', i) +
+      '</div>' +
+      '<div class="meaning"><span class="dictionary">' +
+      esc(c.source || c.deck) +
+      '</span>' +
+      displayDefinition(c) +
+      '</div>' +
+      samples
+        .map(
+          (e, j) =>
+            '<div class="line">' +
+            (asset(e.image) ? '<img class="preview" src="' + e.image + '">' : '') +
+            '<p class="jp" lang="ja">' +
+            highlight(e.sentence, e.target, e.offset16) +
+            '</p><div class="row"><small>' +
+            esc(e.work !== mobileSource.id ? sourceTitles.get(e.work) : '') +
+            '</small>' +
+            tool('listen-example', 'sound', 'Ouvir frase', examples.indexOf(e)) +
+            '</div></div>',
+        )
+        .join('') +
+      '<small>' +
+      esc(c.deck) +
+      ' · ' +
+      (c.reps || 0) +
+      ' revisões' +
+      (c.due ? ' · Próxima em ' + new Date(c.due).toLocaleDateString('pt-BR') : '') +
+      '</small>' +
+      btn('edit-card', icon('edit') + 'Editar cartão', 'primary', i) +
+      '<div class="filters">' +
+      btn('suspend', disabled.has(c.id) ? 'Reativar' : 'Suspender', 'sub', i) +
+      btn('trash-card', icon('trash') + 'Lixeira', 'again', i) +
+      '</div>',
+  )
+}
+let topics = [],
+  expanded = [],
+  fetchingLevels = false
+function progressPage() {
+  if (!fetchingLevels && Nagi.bundled?.()) {
+    fetchingLevels = true
+    fetch('levels.json')
+      .then((r) => r.json())
+      .then((rows) => {
+        expanded = rows.map(([term, reading, level, source]) => ({
+          id: 'v.' + term + '.' + reading,
+          kind: 'term',
+          term,
+          reading: reading || term,
+          level,
+          source,
+        }))
+        if (page === 'progress' && expanded.length && $('#shade').hidden && !$('#query').value) {
+          const top = scrollY
+          progressPage()
+          scrollTo(0, top)
+        }
+      })
+      .catch(() => {
+        fetchingLevels = false
+      })
+  }
+  const level = activeLevel || log.prefs.level
+  const { week } = stats,
+    n = week.reduce((sum, d) => sum + d.reviews, 0),
+    ok = week.reduce((sum, d) => sum + d.correct, 0)
+  const max = Math.max(1, ...week.map((d) => d.reviews))
+  screen(
+    'progress',
+    title('progress', 'Progresso', tool('pref', 'options', 'Alterar meta', 1)) +
+      '<div class="dashboard">' +
+      dailyView(stats, log.prefs.goal, dueCount()) +
+      '<div class="box stack"><div class="row"><h2>Revisões</h2><small>Últimos 7 dias</small></div><div class="chart">' +
+      week
+        .map(
+          (d) =>
+            '<div><small>' +
+            d.reviews +
+            '</small><b style="height:' +
+            Math.max(3, (d.reviews / max) * 72) +
+            'px"></b><small>' +
+            d.label +
+            '</small></div>',
+        )
+        .join('') +
+      '</div><small>' +
+      n +
+      ' respostas · ' +
+      (n ? Math.round((ok / n) * 100) + '% de acerto' : 'Sem respostas no período') +
+      '</small></div></div>' +
+      '<div class="row"><h2>Estudo para o JLPT</h2>' +
+      select(
+        'level',
+        ['N5', 'N4', 'N3', 'N2', 'N1'].map((k) => [k, k]),
+        level,
+        'Nível JLPT',
+      ) +
+      '</div>' +
+      '<div class="segments">' +
+      [
+        ['term', 'Vocabulário'],
+        ['kanji', 'Kanji'],
+        ['grammar', 'Gramática'],
+      ]
+        .map(([k, v]) => btn('area', v, k === area ? 'selected' : '', k))
+        .join('') +
+      '</div>' +
+      '<div class="filters"><input type="search" id="query" placeholder="Buscar" aria-label="Buscar no JLPT">' +
+      select(
+        'scope',
+        ['Todos', 'Prioridades', 'Sem cartão', 'Dominados'].map((k) => [k, k]),
+        'Todos',
+        'Filtrar',
+      ) +
+      '</div><div class="stack" id="topics"></div>',
+  )
+  const index = new Map(),
+    kanji = new Map()
+  for (const x of [...syllabus, ...expanded]) {
+    if (log.hiddenDictionaries.includes(x.source)) continue
+    const key = x.kind + x.term + '|' + x.reading
+    if (!index.has(key)) index.set(key, x)
+    if (x.kind === 'term')
+      for (const k of x.term.match(/\p{Script=Han}/gu) || []) {
+        if (!kanji.has(k))
+          kanji.set(k, {
+            level: x.level,
+            kind: 'kanji',
+            term: k,
+            reading: '',
+            id: 'k.' + k,
+            words: new Set(),
+          })
+        const entry = kanji.get(k)
+        if (x.level > entry.level) entry.level = x.level
+        entry.words.add(x.term)
+      }
+  }
+  const terms = new Set(cards.map((c) => c.term)),
+    known = new Set(cards.filter((c) => c.stability >= 21).map((c) => c.term))
+  const items = [...(area === 'kanji' ? kanji : index).values()].filter(
+    (x) => x.kind === area && x.level === level,
+  )
+  const draw = (offset = 0) => {
+    const q = $('#query').value.trim(),
+      scope = $('#scope').selectedIndex
+    const list = items.filter(
+      (x) =>
+        (!q || x.term.includes(q) || x.reading.includes(q)) &&
+        (!scope ||
+          (scope === 1
+            ? log.priorities[x.id]
+            : scope === 2
+              ? !terms.has(x.term)
+              : log.mastery[x.id] || known.has(x.term))),
+    )
+    topics = list.slice(offset, offset + 36)
+    $('#topics').innerHTML =
+      pager(list.length, offset, 'item', 'itens') +
+      '<div class="topics ' +
+      area +
+      '">' +
+      topics
+        .map((x, i) =>
+          btn(
+            'topic',
+            (log.priorities[x.id] ? icon('mark') : '') +
+              '<b lang="ja">' +
+              esc(x.term) +
+              '</b>' +
+              (x.reading && x.reading !== x.term ? '<small>' + esc(x.reading) + '</small>' : ''),
+            log.mastery[x.id] || known.has(x.term) ? 'good' : terms.has(x.term) ? 'sub' : '',
+            i,
+          ),
+        )
+        .join('') +
+      '</div><small>Guia inicial da Nagi' +
+      (expanded.length ? ' com os níveis do pacote instalado' : '') +
+      '. O nível de cada kanji é estimado pelo vocabulário.</small>'
+  }
+  filter = draw
+  $('#query').oninput = $('#scope').onchange = () => draw()
+  $('#level').onchange = (e) => {
+    activeLevel = e.target.value
+    progressPage()
+    $('#level').scrollIntoView({ block: 'center' })
+  }
+  draw()
+}
+function topic(i) {
+  const t = topics[i]
+  const matches = lookup(t.term).filter((r) => r.term === t.term && r.definition !== t.definition)
+  sheet(
+    t.term,
+    '<div class="row"><b>' +
+      esc(t.level + (t.reading && t.reading !== t.term ? ' · ' + t.reading : '')) +
+      '</b>' +
+      tool('say-topic', 'sound', 'Ouvir', i) +
+      '</div>' +
+      (t.definition ? '<div class="meaning">' + definition(t.definition) + '</div>' : '') +
+      (t.example ? '<p class="jp" lang="ja">' + highlight(t.example, t.term, 0) + '</p>' : '') +
+      (t.words
+        ? '<p>Palavras com este kanji</p><b lang="ja">' + esc([...t.words].slice(0, 10).join('　')) + '</b>'
+        : '') +
+      '<div class="filters">' +
+      btn(
+        'prioritize',
+        icon('mark') + (log.priorities[t.id] ? 'Prioritário' : 'Priorizar'),
+        log.priorities[t.id] ? 'sub' : '',
+        i,
+      ) +
+      btn(
+        'master',
+        icon('check') + (log.mastery[t.id] ? 'Dominado' : 'Dominar'),
+        log.mastery[t.id] ? 'good' : '',
+        i,
+      ) +
+      '</div>' +
+      btn('study-topic', icon('add') + 'Criar cartão', 'primary', i) +
+      matches
+        .slice(0, 8)
+        .map(
+          (r) =>
+            '<div class="meaning line"><span class="dictionary">' +
+            esc(r.source) +
+            '</span>' +
+            definition(r.definition) +
+            '</div>',
+        )
+        .join(''),
   )
 }
 function dictionary() {
+  const dicts = JSON.parse(Nagi.dictionaries?.() || '[]')
   screen(
     'dict',
-    '<h1>Dicionário</h1><div class="box stack"><label>Palavra ou leitura<input id="q" placeholder="日本語" lang="ja"></label>' +
-      btn('find', 'Consultar', 'primary') +
-      '<div class="stack" id="entries"></div></div>',
+    title('dict', 'Dicionário', tool('import', 'add', 'Instalar dicionário', 'dictionary')) +
+      '<div class="box stack"><label>Palavra ou leitura<input id="q" placeholder="日本語" lang="ja"></label>' +
+      btn('find', icon('search') + 'Consultar', 'primary') +
+      '<div class="stack" id="entries"></div></div><h2>Fontes de consulta</h2><div class="list">' +
+      tile('import', 'folder', 'Instalar dicionário', 'Yomitan · ZIP', 'dictionary') +
+      tile(
+        'file',
+        'audio',
+        'Pacote de recursos',
+        Nagi.hasVoice?.() ? 'Pronúncias disponíveis' : 'Dicionários e pronúncias · .nagi',
+      ) +
+      dicts
+        .map(
+          ({ title, count }, i) =>
+            '<label class="option"><span>' +
+            esc(title) +
+            '<small>' +
+            num(count) +
+            ' entradas</small></span><input type="checkbox" data-dict="' +
+            i +
+            '" ' +
+            (log.hiddenDictionaries.includes(title) ? '' : 'checked') +
+            '></label>',
+        )
+        .join('') +
+      '</div>' +
+      '<small>O guia inicial de JLPT e os cartões salvos também ficam disponíveis offline.</small>',
   )
   $('#q').onkeydown = (e) => {
     if (e.key === 'Enter') search()
   }
+  for (const node of document.querySelectorAll('[data-dict]'))
+    node.onchange = () => {
+      const name = dicts[+node.dataset.dict].title
+      log.hiddenDictionaries = log.hiddenDictionaries.filter((d) => d !== name)
+      if (!node.checked) log.hiddenDictionaries.push(name)
+      store(false)
+      search()
+    }
+}
+function lookup(q) {
+  const found = JSON.parse(Nagi.search(q, JSON.stringify(log.hiddenDictionaries)))
+  const starter = syllabus
+    .filter((r) => q.startsWith(r.term) || q === r.reading)
+    .sort((a, b) => b.term.length - a.term.length)
+  const best = Math.max(found[0]?.target?.length || 0, starter[0]?.term?.length || 0)
+  return [
+    ...found.filter((r) => !r.target || r.target.length === best),
+    ...starter.filter((r) => r.term.length === best),
+  ]
 }
 function search() {
   const q = $('#q').value.trim()
-  if (!q) return
-  entryList = JSON.parse(Nagi.search(q))
+  if (!q) {
+    $('#entries').innerHTML = ''
+    return
+  }
+  entryList = lookup(q)
   if (!entryList.length) entryList = cards.filter((c) => c.term === q || c.reading === q).slice(0, 10)
   $('#entries').innerHTML =
     entryList
-      .map((r, i) =>
-        '<div class="result">' + btn(
-          'use',
-          '<b>' +
-            esc(r.term + ' ・ ' + r.reading) +
-            '</b><small>' +
-            esc(r.source) +
-            '</small>' +
-            '<div class="meaning" lang="ja">' + definition(r.definition) + '</div>',
-          'entry',
-          i,
-        ) + (Nagi.hasVoice?.() ? btn('pronounce',icon('sound') + ' Ouvir','sub',i) : '') + '</div>',
+      .map(
+        (r, i) =>
+          '<div class="result">' +
+          btn(
+            'use',
+            '<b>' +
+              esc(r.term + ' ・ ' + r.reading) +
+              '</b><small>' +
+              esc(r.source) +
+              '</small>' +
+              '<div class="meaning" lang="ja">' +
+              definition(r.definition) +
+              '</div>',
+            'entry',
+            i,
+          ) +
+          (Nagi.hasVoice?.() || log.prefs.tts ? btn('pronounce', icon('sound') + ' Ouvir', 'sub', i) : '') +
+          '</div>',
       )
       .join('') ||
     '<small>' +
       (Nagi.hasDictionary()
         ? 'Nenhum resultado.'
-        : 'Envie os dicionários pelo computador ou preencha manualmente.') +
+        : 'Instale um dicionário ou preencha o cartão manualmente.') +
       '</small>'
-  if (entryList.length) useEntry(0)
+  if (entryList.length && !editId) useEntry(0)
 }
 function useEntry(i) {
   if (!$('#term')) return
   const r = entryList[i]
+  if ($('#card-kind')) $('#card-kind').value = r.kind === 'grammar' ? 'grammar' : 'term'
   $('#term').value = r.term
   $('#reading').value = r.reading || r.term
-  $('#definition').value = r.definition
+  fillDefinition(r.definition)
   $('#target').value = $('#sentence').value.includes(r.target) ? r.target : r.term
 }
 function closeDialog() {
+  if (!$('#shade').hidden) stopAudio()
+  editId = undefined
   $('#shade').hidden = true
   $('#popup').innerHTML = ''
 }
-const mobileSource = { id: 'nagi:mobile', title: 'Nagi Mobile', kind: 'Estudo', path:'', subtitle:'', cover:'', position:0, changed:0, progress:'', status:'Em andamento' }
-function dialog(query = '', only = false) {
+const mobileSource = {
+  id: 'nagi:mobile',
+  title: 'Nagi Mobile',
+  kind: 'Estudo',
+  path: '',
+  subtitle: '',
+  cover: '',
+  position: 0,
+  changed: 0,
+  progress: '',
+  status: 'Em andamento',
+}
+function dialog(query = '', only = false, edit, lesson) {
+  editId = edit?.id
   stopAudio()
-  const sentence = reader?.text || ''
+  const sample = edit && examples.find((e) => e.card === edit.id)
+  const sentence = sample?.sentence || lesson?.example || reader?.text || ''
+  const clip = reader?.cue
+  const track = $('#source audio') || $('#player')
+  const fragment =
+    track?.readyState && Number.isFinite(track.duration)
+      ? {
+          start: Math.max(0, clip ? clip.position + log.prefs.delay - 0.18 : track.currentTime - 5),
+          end: Math.min(track.duration, clip ? clip.end + log.prefs.delay + 0.25 : track.currentTime + 0.6),
+        }
+      : null
   const w = reader?.w || mobileSource
   entryList = []
-  const folders = Array.from(new Set(['Imersão', ...cards.map((c) => c.deck)]))
+  const folders = Array.from(
+    new Set([
+      edit?.deck || log.prefs.defaultDeck,
+      'Imersão',
+      ...Object.keys(log.decks),
+      ...cards.map((c) => c.deck),
+    ]),
+  )
   $('#shade').hidden = false
+  $('#popup').setAttribute('aria-label', only ? 'Consultar' : edit ? 'Editar cartão' : 'Criar cartão')
   $('#popup').innerHTML =
     '<div class="stack"><div class="row"><h2>' +
-    (only ? 'Consultar' : 'Criar cartão') +
+    (only ? 'Consultar' : edit ? 'Editar cartão' : 'Criar cartão') +
     '</h2>' +
     btn('close', 'Fechar') +
     '</div><label>Consultar palavra<input id="q" value="' +
@@ -474,43 +1460,177 @@ function dialog(query = '', only = false) {
     (only
       ? ''
       : '<small>' +
-        esc(w.title) +
+        esc(reader ? w.title : edit ? 'Selecione outra definição para substituí-la.' : '') +
         '</small><label>Frase<textarea id="sentence">' +
         esc(sentence) +
         '</textarea></label><label>Trecho destacado<input id="target" value="' +
         esc(query) +
         '"></label><label>Palavra<input id="term" value="' +
         esc(query) +
-        '"></label><label>Leitura<input id="reading"></label><label>Definição<textarea id="definition"></textarea></label><label>Baralho<select id="deck">' +
+        '"></label><label>Leitura<input id="reading"></label><div><small>Definição</small>' +
+        toolbar() +
+        '</div><label>Tipo<select id="card-kind"><option value="term">Vocabulário</option><option value="grammar">Gramática</option></select></label><label>Baralho<select id="deck">' +
         folders.map((d) => '<option>' + esc(d) + '</option>').join('') +
         '</select></label>' +
+        (fragment
+          ? '<label class="auto"><input type="checkbox" checked id="with-clip">Ouvir trecho da mídia na revisão</label><div class="filters"><label>Início (s)<input id="clip-start" type="number" min="0" step=".01" value="' +
+            fragment.start.toFixed(2) +
+            '"></label><label>Fim (s)<input id="clip-end" type="number" min="0" step=".01" value="' +
+            fragment.end.toFixed(2) +
+            '"></label>' +
+            tool('try-clip', 'play', 'Ouvir recorte') +
+            '</div>'
+          : '') +
+        (reader?.manga
+          ? '<label>Arraste sobre a imagem para recortar o quadro.<canvas id="crop"></canvas></label>' +
+            btn('clear-crop', 'Usar página inteira', 'link')
+          : '') +
         btn('save', 'Salvar cartão', 'primary')) +
     '</div>'
   $('#q').onkeydown = (e) => {
     if (e.key === 'Enter') search()
   }
+  $('#popup').scrollTop = 0
+  if ($('#crop')) setupCrop()
+  if (!only) fillDefinition('')
   if (query) search()
+  if (edit || lesson) {
+    const r = edit || lesson
+    $('#term').value = r.term
+    $('#reading').value = r.reading || r.term
+    $('#target').value = sample?.target || r.term
+    fillDefinition(r.definition || entryList[0]?.definition || '', edit)
+    $('#card-kind').value = r.kind === 'grammar' ? 'grammar' : 'term'
+  }
+}
+function getClip() {
+  const player = $('#source audio') || $('#player')
+  const start = $('#clip-start').valueAsNumber,
+    end = $('#clip-end').valueAsNumber
+  if (!(start >= 0 && end > start && end <= player.duration + 0.01 && end - start <= 120)) {
+    notify('Confira o início e o fim do trecho. A duração máxima é de 2 minutos.')
+    return null
+  }
+  return { src: player.getAttribute('src'), start, end }
+}
+function setupCrop() {
+  const canvas = $('#crop'),
+    image = $('.page.selected') || $('.page')
+  if (!image?.naturalWidth) {
+    canvas.hidden = true
+    return
+  }
+  const w = image.naturalWidth,
+    h = image.naturalHeight,
+    scale = Math.min(1, 960 / Math.max(w, h))
+  const ctx = canvas.getContext('2d')
+  canvas.width = w * scale
+  canvas.height = h * scale
+  canvas._rect = null
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+  const point = (e) => {
+    const box = canvas.getBoundingClientRect()
+    return [
+      Math.min(w, Math.max(0, ((e.clientX - box.left) / box.width) * w)),
+      Math.min(h, Math.max(0, ((e.clientY - box.top) / box.height) * h)),
+    ]
+  }
+  let start
+  canvas.onpointerdown = (e) => {
+    canvas.setPointerCapture(e.pointerId)
+    start = point(e)
+  }
+  canvas.onpointermove = (e) => {
+    if (!start) return
+    const [x, y] = point(e)
+    const rect = [
+      Math.min(x, start[0]),
+      Math.min(y, start[1]),
+      Math.abs(x - start[0]),
+      Math.abs(y - start[1]),
+    ]
+    if (rect[2] < 10 || rect[3] < 10) return
+    canvas._rect = rect
+    ctx.fillStyle = '#17103588'
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    const scaled = rect.map((x) => x * scale)
+    ctx.drawImage(image, ...rect, ...scaled)
+    ctx.strokeStyle = '#ab8cff'
+    ctx.lineWidth = 3
+    ctx.strokeRect(...scaled)
+  }
+  canvas.onpointerup = canvas.onpointercancel = () => {
+    start = null
+  }
 }
 function saveCard() {
   const value = (id) => $('#' + id).value.trim()
   const term = value('term'),
     reading = value('reading') || term,
     deck = value('deck'),
-    definition = value('definition'),
-    sentence = value('sentence'),
-    target = value('target') || term
+    definition = ($('#definition')._changed ? $('#definition').innerText : $('#definition')._original).trim(),
+    kind = value('card-kind'),
+    sentence = value('sentence') || term,
+    target = value('sentence') ? value('target') || term : term
   if (!term || !definition || !sentence.includes(target))
     return notify('Confira a palavra, a definição e o destaque na frase.')
   const w = reader?.w || mobileSource,
     now = Date.now()
-  if (!reader && !log.works.some(x => x.id === w.id)) log.works.push({...w})
+  const clip = $('#with-clip')?.checked && getClip()
+  if ($('#with-clip')?.checked && !clip) return
+  if (editId) {
+    const c = cards.find((c) => c.id === editId),
+      e = examples.find((e) => e.card === editId)
+    const updates = {
+      term,
+      reading,
+      deck,
+      kind,
+      definition,
+      source:
+        entryList.find((r) => r.definition === definition)?.source ||
+        (definition === c.definition ? c.source : 'Android'),
+    }
+    saveFormat(c.id, definition)
+    log.edits[c.id] = updates
+    const local = log.cards.find((x) => x.id === c.id)
+    if (local) Object.assign(local, updates)
+    if (e) {
+      const props = { sentence, target, offset16: sentence.indexOf(target) }
+      log.sampleEdits[e.id] = props
+      const original = log.examples.find((x) => x.id === e.id)
+      if (original) Object.assign(original, props)
+    } else {
+      if (!log.works.some((x) => x.id === w.id)) log.works.push({ ...w })
+      log.examples.push({
+        id: uid(),
+        card: c.id,
+        work: w.id,
+        sentence,
+        target,
+        offset16: sentence.indexOf(target),
+        pos: 0,
+        image: '',
+        voice: '',
+        synth: 0,
+        created: now,
+      })
+    }
+    if (store(!!local)) {
+      go('cards')
+      notify('Cartão atualizado neste aparelho.')
+    }
+    return
+  }
+  if (!reader && !log.works.some((x) => x.id === w.id)) log.works.push({ ...w })
   let c = cards.find(
     (x) =>
       x.deck === deck &&
       x.term === term &&
       x.reading === reading &&
       x.definition === definition &&
-      x.kind === 'term',
+      x.kind === kind,
   )
   if (!c) {
     const id = uid()
@@ -521,7 +1641,7 @@ function saveCard() {
       deck,
       definition,
       sense: 'android:' + id,
-      kind: 'term',
+      kind,
       mastery: '',
       created: now,
       word_audio: '',
@@ -537,23 +1657,22 @@ function saveCard() {
     cards.push(c)
     log.cards.push(c)
   }
-  const pos = reader?.position || 0
-  if (
-    examples.some((e) => e.card === c.id && e.sentence === sentence && e.work === w.id && e.pos === pos)
-  )
+  const pos = (reader?.position || 0) + ($('.page.second.selected') ? 1 : 0)
+  if (examples.some((e) => e.card === c.id && e.sentence === sentence && e.work === w.id && e.pos === pos))
     return notify('Este exemplo já existe.')
   let image = ''
   try {
-    const src = $('video') || $('.page')
+    const src = $('video') || $('.page.selected') || $('.page')
     if (src) {
       const canvas = document.createElement('canvas'),
         width = src.videoWidth || src.naturalWidth,
         height = src.videoHeight || src.naturalHeight
-      const scale = Math.min(1, 850 / Math.max(width, height))
-      canvas.width = width * scale
-      canvas.height = height * scale
-      if (width && height) {
-        canvas.getContext('2d').drawImage(src, 0, 0, canvas.width, canvas.height)
+      const [x, y, w, h] = $('#crop')?._rect || [0, 0, width, height]
+      const scale = Math.min(1, 1100 / Math.max(w, h))
+      canvas.width = w * scale
+      canvas.height = h * scale
+      if (w && h) {
+        canvas.getContext('2d').drawImage(src, x, y, w, h, 0, 0, canvas.width, canvas.height)
         image = Nagi.snapshot(canvas.toDataURL('image/jpeg', 0.82).split(',')[1])
       }
     }
@@ -571,16 +1690,164 @@ function saveCard() {
     synth: 0,
     created: now,
   }
+  saveFormat(c.id, definition)
+  if (clip) log.fragments[sample.id] = clip
   examples.push(sample)
   log.examples.push(sample)
-  store()
+  if (!store()) {
+    init()
+    return
+  }
   closeDialog()
-  if (!reader) decks()
+  if (!reader) go('cards')
   notify('Cartão salvo em ' + deck)
 }
-function epub(bytes) {
+let audioEngine
+function balance(player) {
+  // A single playback graph per clip keeps quiet speech audible and limits peaks.
+  try {
+    audioEngine ??= new AudioContext()
+    if (audioEngine.state === 'suspended') audioEngine.resume().catch(() => {})
+    const limiter = audioEngine.createDynamicsCompressor(),
+      gain = audioEngine.createGain()
+    limiter.threshold.value = -18
+    limiter.ratio.value = 6
+    limiter.attack.value = 0.003
+    gain.gain.value = 1.9
+    const node = audioEngine.createMediaElementSource(player)
+    node.connect(gain).connect(limiter).connect(audioEngine.destination)
+    player._disconnect = () => {
+      node.disconnect()
+      gain.disconnect()
+      limiter.disconnect()
+    }
+  } catch {}
+}
+function applyReader() {
+  const p = log.prefs,
+    r = reader,
+    el = $('#text'),
+    player = $('#source audio') || $('#player')
+  el.style.fontSize = (r.cues ? p.subtitleSize : p.size) + 'px'
+  el.style.lineHeight = p.line
+  el.classList.toggle('vertical', p.vertical && !!r.lines)
+  const wrap = $('#reading-box')
+  wrap.dataset.paper = p.paper
+  if (player) {
+    player.playbackRate = p.speed
+    player.volume = p.volume / 100
+  }
+  if (r.manga) $('#source').dataset.paper = p.paper
+  if (r.count) turn(0)
+}
+function bookmark() {
+  const r = reader,
+    id = r.w.id
+  if (r.loading) return
+  const saved = (log.marks[id] ??= [])
+  const index = saved.findIndex((x) => Math.floor(x.position) === Math.floor(r.position))
+  if (index >= 0) saved.splice(index, 1)
+  else saved.push({ position: r.position, label: $('#position').textContent + ' · ' + r.text.slice(0, 48) })
+  store(false)
+  notify(index >= 0 ? 'Marcador removido.' : 'Posição marcada.')
+}
+function jump(value) {
+  const r = reader
+  closeDialog()
+  if (!Number.isFinite(value)) return
+  if (r.count) {
+    r.position = Math.floor(value)
+    turn(0)
+  } else if ($('#player')) $('#player').currentTime = value
+}
+function readerIndex() {
+  const r = reader
+  if (r.loading) return
+  const saved = log.marks[r.w.id] || []
+  const rows = r.cues || r.lines || r.pages?.map((x) => x.body) || []
+  $('#player')?.pause()
+  sheet(
+    'Navegar',
+    '<label>Ir para ' +
+      (r.count ? (r.manga ? 'a página' : 'o trecho') : 'a posição em segundos') +
+      '<div class="filters"><input type="number" id="jump" min="' +
+      (r.count ? 1 : 0) +
+      '" value="' +
+      Math.floor(r.position + (r.count ? 1 : 0)) +
+      '">' +
+      btn('seek', 'Ir', 'sub') +
+      '</div></label>' +
+      (saved.length
+        ? '<h2>Marcadores</h2><div class="list">' +
+          saved.map((x) => tile('jump', 'mark', x.label, '', x.position)).join('') +
+          '</div>'
+        : '') +
+      (rows.length
+        ? '<label>' +
+          (r.cues ? 'Transcrição' : 'Buscar na obra') +
+          '<input id="find-line" type="search" placeholder="Procurar trecho"></label><div class="list" id="passages"></div>'
+        : ''),
+  )
+  if (!rows.length) return
+  const render = () => {
+    const q = $('#find-line').value.trim().toLowerCase(),
+      found = []
+    for (let j = 0; j < rows.length && found.length < 80; j++) {
+      const line = rows[j],
+        text = (r.cues ? line.body : line) || '',
+        pos = r.cues ? line.position : j
+      if (!text || (!q && pos < r.position - (r.cues ? 12 : 2)) || !text.toLowerCase().includes(q)) continue
+      found.push(tile('jump', 'text', text.slice(0, 84), r.cues ? fmt(pos) : String(j + 1), pos))
+    }
+    $('#passages').innerHTML = found.join('') || '<p class="empty">Nenhum trecho encontrado.</p>'
+  }
+  $('#find-line').oninput = render
+  render()
+}
+let swipe
+document.addEventListener(
+  'touchstart',
+  (e) => {
+    swipe =
+      reader?.count &&
+      $('#shade').hidden &&
+      e.touches.length === 1 &&
+      e.target.closest('#reading-box,#source')
+        ? e.touches[0]
+        : null
+  },
+  { passive: true },
+)
+document.addEventListener(
+  'touchend',
+  (e) => {
+    if (!swipe || !reader?.count) return
+    const t = e.changedTouches[0],
+      dx = t.clientX - swipe.clientX,
+      dy = t.clientY - swipe.clientY
+    swipe = null
+    if (
+      Math.abs(dx) < 70 ||
+      Math.abs(dx) < Math.abs(dy) * 2 ||
+      String(getSelection()) ||
+      $('.vertical') ||
+      (log.prefs.zoom > 100 && reader.manga)
+    )
+      return
+    turn(Math.sign(dx) * (reader.manga && log.prefs.rtl ? 1 : -1))
+  },
+  { passive: true },
+)
+function epub(bytes, r) {
+  let total = 0
+  r.ruby = []
   const files = unzipSync(bytes, {
-    filter: (f) => /\.(xml|opf|html?|xhtml)$/i.test(f.name) && f.originalSize < 6000000,
+    filter: (f) => {
+      if (!/\.(xml|opf|html?|xhtml)$/i.test(f.name)) return false
+      if ((total += f.originalSize) > 40000000 || f.originalSize > 6000000)
+        throw Error('O texto do EPUB ultrapassa o limite de leitura.')
+      return true
+    },
   })
   const xml = (path) => new DOMParser().parseFromString(strFromU8(files[path]), 'application/xml')
   const path = xml('META-INF/container.xml').querySelector('rootfile').getAttribute('full-path')
@@ -595,10 +1862,25 @@ function epub(bytes) {
     )
     if (!files[key]) continue
     const doc = new DOMParser().parseFromString(strFromU8(files[key]), 'text/html')
-    doc.querySelectorAll('rt,rp,script,style').forEach((n) => n.remove())
+    doc.querySelectorAll('rp,script,style').forEach((n) => n.remove())
     const paragraphs = Array.from(doc.querySelectorAll('p,h1,h2,h3,h4,li'))
-    for (const n of paragraphs.length ? paragraphs : [doc.body])
-      if (n.textContent.trim()) lines.push(n.textContent.trim())
+    for (const n of paragraphs.length ? paragraphs : [doc.body]) {
+      const fragment = (node) => {
+        if (node.nodeType === 3) return esc(node.textContent)
+        const html = Array.from(node.childNodes, fragment).join('')
+        return node.localName === 'ruby'
+          ? '<ruby>' + html + '</ruby>'
+          : node.localName === 'rt'
+            ? '<rt>' + html + '</rt>'
+            : html
+      }
+      const rich = n.querySelector('ruby') ? fragment(n) : ''
+      n.querySelectorAll('rt').forEach((el) => el.remove())
+      if (n.textContent.trim()) {
+        lines.push(n.textContent.trim())
+        r.ruby.push(rich)
+      }
+    }
   }
   return lines
 }
@@ -620,11 +1902,11 @@ function subs(text) {
 function remember() {
   if (!reader || reader.loading || !$('#shade').hidden || document.hidden) return
   const r = reader,
-    player = $('#player')
-  if (player && (player.paused || player.readyState < 2)) return
-  if (!player && Date.now() - r.touch > 90000) return
+    player = $('#player') || $('#source audio')
+  if (player && !r.lines && (player.paused || player.readyState < 2)) return
+  if ((!player || player.paused) && Date.now() - r.touch > 90000) return
   r.elapsed++
-  if (player) r.listening++
+  if (player && !player.paused) r.listening++
   else if (!r.seen.has(r.position)) {
     r.seen.add(r.position)
     r.chars += Array.from((r.text || '').replace(/\s/g, '')).length
@@ -633,7 +1915,7 @@ function remember() {
 }
 setInterval(remember, 1000)
 function checkpoint() {
-  if (!reader || reader.loading || !reader.elapsed) return
+  if (!reader || reader.loading || !$('#position')) return
   const r = reader,
     w = r.w,
     stamp = Date.now()
@@ -643,7 +1925,12 @@ function checkpoint() {
     else log[key][i] = record
   }
   Object.assign(w, { changed: stamp, position: r.position, progress: $('#position').textContent })
-  update('works', { ...w, cover: '', path: '', subtitle: '' })
+  if (r.lines && $('#source audio')) (log.attach[w.id] ??= {}).time = $('#source audio').currentTime
+  update('works', workRecord(w))
+  if (!r.elapsed) {
+    store(false)
+    return
+  }
   update('sessions', { id: r.id, work: w.id, stamp, seconds: r.elapsed, note: 'Android', manual: 0 })
   update(
     'session_metrics',
@@ -657,12 +1944,15 @@ function finishSession() {
   if (!reader) return
   checkpoint()
   $('#player')?.pause()
+  $('#source audio')?.pause()
   reader = undefined
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     checkpoint()
     $('#player')?.pause()
+    $('#source audio')?.pause()
+    Nagi.silence?.()
   }
 })
 async function read(w) {
@@ -684,18 +1974,24 @@ async function read(w) {
   screen(
     'reading',
     '<div class="row">' +
-      btn('library', '← Imersão') +
-      '<small id="position"></small></div><h2>' +
+      tool('library', 'back', 'Voltar à biblioteca') +
+      '<small id="position"></small>' +
+      tool('index', 'search', 'Buscar e navegar') +
+      tool('mark', 'mark', 'Marcar posição') +
+      tool('pref', 'options', 'Ajustar leitor', r.manga ? 6 : w.kind === 'Novel' ? 4 : 5) +
+      '</div><h2 lang="ja">' +
       esc(w.title) +
-      '</h2><div id="source">Abrindo…</div><section class="stack box"><div class="jp" id="text" lang="ja"></div><div class="row" id="turn"></div><small>Toque em uma palavra para consultar ou selecione um trecho e toque em Criar cartão.</small>' +
-      btn('mine', '＋ Criar cartão', 'primary') +
-      '</section>',
+      '</h2><div id="source">Abrindo…</div><section id="reading-box" class="stack box"><div class="jp" id="text" lang="ja"></div><div class="row" id="turn"></div><div class="row">' +
+      tool('say', 'sound', 'Ouvir trecho') +
+      btn('mine', icon('add') + 'Criar cartão', 'primary') +
+      '</div></section>',
   )
   const rows = (db.passages || []).filter((x) => x.work === w.id).sort((a, b) => a.line - b.line)
   try {
     if (w.kind === 'Vídeo' || w.kind === 'Escuta') {
       const type = w.kind === 'Vídeo' ? 'video' : 'audio'
       $('#source').innerHTML =
+        (type === 'audio' ? '<div class="poster"><div class="cover">' + art(w) + '</div></div>' : '') +
         '<' +
         type +
         ' id="player" playsinline controls preload="metadata" src="' +
@@ -717,19 +2013,37 @@ async function read(w) {
         if (r !== reader) return
         if (parsed.length) cues = parsed
       }
+      r.cues = cues
+      $('#turn').innerHTML =
+        btn('skip', icon('previous') + '10 s', 'sub', -10) +
+        btn('index', 'Transcrição', 'link') +
+        btn('skip', icon('forward') + '10 s', 'sub', 10)
+      applyReader()
       player.ontimeupdate = () => {
         if (r !== reader) return
         r.position = player.currentTime
         $('#position').textContent = fmt(r.position)
+        const now = r.position - log.prefs.delay
+        if (r.cue && now >= r.cue.end && now - r.cue.end < 0.6) {
+          const old = r.cue
+          r.cue = null
+          if (log.prefs.repeat) {
+            player.currentTime = Math.max(0, old.position + log.prefs.delay)
+            return
+          }
+          if (log.prefs.pause) player.pause()
+        }
         let lo = 0,
           hi = cues.length
         while (lo < hi) {
           const mid = (lo + hi) >> 1
-          if (cues[mid].position <= r.position) lo = mid + 1
+          if (cues[mid].position <= now) lo = mid + 1
           else hi = mid
         }
         const cue = cues[lo - 1]
-        const value = cue && r.position < (cue.end || cue.position + 9) ? cue.body : ''
+        r.cue = cue ? { ...cue, end: cue.end || cues[lo]?.position || cue.position + 9 } : null
+        const value = cue && now < r.cue.end ? cue.body : ''
+        if (!value) r.cue = null
         if (value !== r.text) {
           r.text = value
           $('#text').textContent = value
@@ -743,7 +2057,21 @@ async function read(w) {
       r.single = /^(png|jpg|jpeg|webp)$/.test(ext)
       r.count = r.single ? 1 : Nagi.pages(path)
       r.pages = (db.pages || []).filter((x) => x.work === w.id)
-      $('#source').innerHTML = '<img class="page" alt="Página do mangá">'
+      $('#source').innerHTML =
+        '<div id="spread"><img class="page selected" alt="Página do mangá"><img class="page second" alt="Página seguinte" hidden></div>'
+      $('#spread').onclick = (e) => {
+        const box = $('#source').getBoundingClientRect(),
+          edge = (e.clientX - box.left) / box.width
+        if (log.prefs.tap && log.prefs.zoom <= 100 && (edge < 0.18 || edge > 0.82)) {
+          turn((edge < 0.18 ? 1 : -1) * (log.prefs.rtl ? 1 : -1))
+          return
+        }
+        if (!e.target.classList.contains('page')) return
+        document.querySelectorAll('.page').forEach((el) => el.classList.toggle('selected', el === e.target))
+        const selected = r.position + (e.target.classList.contains('second') ? 1 : 0)
+        r.text = r.pages.find((x) => x.number === selected + r.first)?.body || ''
+        $('#text').textContent = r.text
+      }
     } else {
       let lines = rows.map((x) => x.body)
       if (!lines.length) {
@@ -751,7 +2079,7 @@ async function read(w) {
         if (r !== reader) return
         lines =
           ext === 'epub'
-            ? epub(new Uint8Array(await res.arrayBuffer()))
+            ? epub(new Uint8Array(await res.arrayBuffer()), r)
             : (await res.text())
                 .split(/\n/)
                 .map((s) => s.trim())
@@ -760,12 +2088,25 @@ async function read(w) {
       if (r !== reader) return
       r.lines = lines
       r.count = lines.length
-      const track = asset((db.narration || []).find((x) => x.work === w.id)?.path)
-      $('#source').innerHTML = track ? '<audio controls src="' + track + '"></audio>' : ''
+      const track = asset(w.narration) || asset((db.narration || []).find((x) => x.work === w.id)?.path)
+      $('#source').innerHTML = track
+        ? '<audio controls src="' +
+          track +
+          '"></audio><div class="row">' +
+          btn('skip', icon('previous') + '10 s', 'link', -10) +
+          btn('skip', icon('forward') + '10 s', 'link', 10) +
+          '</div>'
+        : ''
+      if (track) {
+        const player = $('#source audio')
+        player.onloadedmetadata = () => {
+          if (r === reader) player.currentTime = log.attach[w.id]?.time || 0
+        }
+      }
     }
     if (!r.count) throw Error('Sem páginas disponíveis neste arquivo.')
     r.loading = false
-    turn(0)
+    applyReader()
   } catch (e) {
     if (r === reader) {
       $('#source').textContent = 'Não foi possível abrir esta obra. ' + e.message
@@ -774,18 +2115,49 @@ async function read(w) {
 }
 function turn(n) {
   const r = reader
-  r.position = Math.max(0, Math.min(r.count - 1, Math.floor(r.position) + n))
+  if (!r?.count) return
+  const pair = r.manga && log.prefs.spread
+  if (pair && n === 1 && r.position + 2 >= r.count) return
+  r.position = Math.max(
+    0,
+    Math.min(r.count - 1, Math.floor(r.position) + n * (pair && Math.abs(n) === 1 ? 2 : 1)),
+  )
   const i = r.position
   $('#position').textContent = (r.manga ? 'Página ' : 'Trecho ') + (i + 1) + ' / ' + r.count
   if (r.manga) {
-    $('.page').src = r.single ? r.w.path : 'page/' + i + '/' + r.w.path
-    const first = r.pages.some((x) => x.number === 0) ? 0 : 1
-    r.text = r.pages.find((x) => x.number === i + first)?.body || ''
+    const p = log.prefs,
+      spread = $('#spread'),
+      both = pair && i + 1 < r.count
+    spread.style.width = p.zoom + '%'
+    spread.style.gap = p.gap + 'px'
+    spread.style.flexDirection = p.rtl ? 'row-reverse' : 'row'
+    spread.classList.toggle('fit', p.fit === 'Página inteira' && p.zoom === 100)
+    spread.classList.toggle('double', both)
+    spread.style.filter =
+      'contrast(' +
+      p.contrast +
+      '%) brightness(' +
+      p.bright +
+      '%) grayscale(' +
+      Number(p.gray) +
+      ') invert(' +
+      Number(p.invert) +
+      ')'
+    document.querySelectorAll('.page').forEach((img, j) => {
+      img.hidden = !!j && !both
+      img.classList.toggle('selected', !j)
+      if (img.hidden) return
+      img.onerror = () => notify('Não foi possível abrir esta página.')
+      img.src = r.single ? r.w.path : 'page/' + (i + j) + '/' + r.w.path
+    })
+    r.first = r.pages.some((x) => x.number === 0) ? 0 : 1
+    r.text = r.pages.find((x) => x.number === i + r.first)?.body || ''
   } else r.text = r.lines[i] || ''
-  $('#text').textContent = r.text
+  if (log.prefs.furigana && r.ruby?.[i]) $('#text').innerHTML = r.ruby[i]
+  else $('#text').textContent = r.text
   $('#turn').innerHTML = btn('before', '← Anterior', 'sub') + btn('after', 'Próximo →', 'sub')
   $('[data-action=before]').disabled = !i
-  $('[data-action=after]').disabled = i === r.count - 1
+  $('[data-action=after]').disabled = i + (pair ? 2 : 1) >= r.count
   r.touch = Date.now()
   window.scrollTo(0, 0)
 }
@@ -794,13 +2166,264 @@ function mine(q) {
   $('audio')?.pause()
   dialog(q || String(getSelection()).trim())
 }
+function openOptions(i, deck) {
+  selectedDeck = deck
+  const p = deck ? prefs(deck) : log.prefs
+  sheet(
+    deck || sections[i][1],
+    options(i, p) +
+      '<div class="row">' +
+      btn('reset-options', deck ? 'Herdar opções' : 'Restaurar padrão', 'link', i) +
+      btn('save-options', icon('check') + 'Salvar', 'primary', i) +
+      '</div>',
+  )
+}
+function updateOptions(i, reset) {
+  const changes = {}
+  for (const k of sections[i][3]) {
+    const el = $('#pref-' + k)
+    if (!reset && !el.reportValidity()) return
+    changes[k] = reset
+      ? defaults[k]
+      : el.type === 'checkbox'
+        ? el.checked
+        : el.type === 'number'
+          ? el.valueAsNumber
+          : el.value
+  }
+  if (selectedDeck) log.decks[selectedDeck] = reset ? {} : changes
+  else Object.assign(log.prefs, changes)
+  if (i === 1) activeLevel = log.prefs.level
+  if (!store(false)) {
+    init()
+    return
+  }
+  closeDialog()
+  applyPrefs()
+  if (reader) applyReader()
+  else go(page)
+  notify('Preferências salvas.')
+}
+function action(a, key, i) {
+  switch (a) {
+    case 'batch':
+      batchImport()
+      break
+    case 'batch-save':
+      importCards()
+      break
+    case 'theme':
+      log.prefs.theme = dark() ? 'Claro' : 'Escuro'
+      applyPrefs()
+      store(false)
+      break
+    case 'add-work':
+      return (
+        sheet(
+          'Adicionar obra',
+          '<div class="list">' +
+            tile('import', 'folder', 'Escolher arquivos', 'Vídeos, livros, mangás e áudio', 'library') +
+            tile('file', 'download', 'Importar pacote .nagi', 'Coleção do Desktop') +
+            '</div><p class="hint">Selecione vários arquivos para importar em lote. Para anexar uma legenda ou narração, abra o menu da obra na biblioteca.</p>',
+        ) || true
+      )
+    case 'import':
+      closeDialog()
+      Nagi.selectFile(key, '')
+      break
+    case 'restore':
+      sheet(
+        'Restaurar backup',
+        '<p>A cópia selecionada substituirá a coleção, os arquivos e os ajustes deste aparelho. Salve um backup da coleção atual antes de continuar.</p>' +
+          btn('import', 'Escolher backup para restaurar', 'again', 'restore') +
+          btn('close', 'Cancelar'),
+      )
+      break
+    case 'notices':
+      sheet('Créditos e licenças', '<div id="licenses">Carregando…</div>')
+      fetch('notices.txt')
+        .then((r) => r.text())
+        .then((text) => {
+          if ($('#licenses')) $('#licenses').textContent = text
+        })
+        .catch(() => notify('Não foi possível abrir as licenças.'))
+      break
+    case 'work':
+      manageWork(i)
+      break
+    case 'save-work': {
+      const w = works[i],
+        name = $('#work-title').value.trim()
+      if (!name) {
+        notify('Informe o título.')
+        break
+      }
+      log.stars[w.id] = $('#favorite').checked
+      Object.assign((log.attach[w.id] ??= {}), { title: name, status: $('#work-state').value })
+      const record = log.works.find((x) => x.id === w.id)
+      if (record) Object.assign(record, { title: name, status: $('#work-state').value })
+      store(false)
+      go('library')
+      break
+    }
+    case 'cover':
+    case 'subtitle':
+    case 'narration':
+      closeDialog()
+      Nagi.selectFile(a, works[i].id)
+      break
+    case 'trash-work':
+    case 'trash-card':
+      log.trash[(a === 'trash-card' ? cards : works)[i].id] = Date.now()
+      store(false)
+      go(page)
+      notify('Movido para a lixeira deste aparelho.')
+      break
+    case 'recover':
+      delete log.trash[$('#app')._trash[i].id]
+      store(false)
+      go('trash')
+      break
+    case 'pref':
+      openOptions(i)
+      break
+    case 'save-options':
+    case 'reset-options':
+      updateOptions(i, a === 'reset-options')
+      break
+    case 'new-deck':
+      sheet(
+        'Novo baralho',
+        '<label>Nome<input id="new-deck" maxlength="100" placeholder="Nome do baralho"></label><label class="auto"><input type="checkbox" id="default-deck" checked>Usar para novos cartões</label>' +
+          btn('save-deck', 'Criar baralho', 'primary'),
+      )
+      break
+    case 'save-deck': {
+      const name = $('#new-deck').value.trim()
+      if (!name || name in log.decks || cards.some((c) => c.deck === name)) {
+        notify('Escolha um nome disponível.')
+        break
+      }
+      log.decks[name] = {}
+      if ($('#default-deck').checked) log.prefs.defaultDeck = name
+      store(false)
+      go('review')
+      break
+    }
+    case 'deck-options':
+      openOptions(2, $('#app')._decks[i][0])
+      break
+    case 'study-all':
+      queue = getGroups()
+        .flatMap(([, g]) => g.queue)
+        .slice(0, log.prefs.sessionMax || undefined)
+      dayCount = 0
+      question()
+      break
+    case 'page':
+      filter(i)
+      if (page === 'progress') $('#level').scrollIntoView({ block: 'center' })
+      else scrollTo(0, 0)
+      break
+    case 'view-card':
+      cardDetails(i)
+      break
+    case 'listen-card':
+      playCard(
+        cards[i],
+        examples.find((e) => e.card === cards[i].id),
+      )
+      break
+    case 'listen-example':
+      stopAudio()
+      if (asset(examples[i].voice) || log.fragments[examples[i].id])
+        speak([examples[i].voice || log.fragments[examples[i].id]])
+      else say(examples[i].sentence)
+      break
+    case 'edit-card':
+      dialog(cards[i].term, false, cards[i])
+      break
+    case 'suspend':
+      log.paused[cards[i].id] = !disabled.has(cards[i].id)
+      store(false)
+      go('cards')
+      break
+    case 'area': {
+      const top = scrollY
+      area = key
+      progressPage()
+      scrollTo(0, top)
+      break
+    }
+    case 'topic':
+      topic(i)
+      break
+    case 'say-topic':
+      say(topics[i].term)
+      break
+    case 'study-topic':
+      dialog(topics[i].term, false, undefined, topics[i])
+      break
+    case 'prioritize':
+    case 'master': {
+      const target = a === 'prioritize' ? log.priorities : log.mastery
+      const id = topics[i].id
+      target[id] = !target[id]
+      store(false)
+      closeDialog()
+      filter(0)
+      break
+    }
+    case 'mark':
+      bookmark()
+      break
+    case 'index':
+      readerIndex()
+      break
+    case 'jump':
+      jump(i)
+      break
+    case 'seek':
+      jump(Math.max(0, Number($('#jump').value) - (reader.count ? 1 : 0)))
+      break
+    case 'try-clip': {
+      const clip = getClip()
+      if (clip) speak([clip])
+      break
+    }
+    case 'clear-crop':
+      setupCrop()
+      break
+    case 'say':
+      say(reader.text)
+      break
+    case 'skip': {
+      const player = $('#source audio') || $('#player')
+      if (player) player.currentTime = Math.max(0, player.currentTime + i)
+      break
+    }
+
+    default:
+      return false
+  }
+  return true
+}
 document.addEventListener('click', (e) => {
   if (locked) return
   if (reader) reader.touch = Date.now()
-  if (e.target.id === 'text' && reader && reader.text) {
+  if (e.target.id === 'shade' && !$('#term')) {
+    closeDialog()
+    return
+  }
+  if (e.target.closest('#text') && reader && reader.text) {
     const range = document.caretRangeFromPoint?.(e.clientX, e.clientY)
     if (range && $('#text').contains(range.startContainer)) {
-      const pos = range.startOffset
+      const before = document.createRange()
+      before.selectNodeContents($('#text'))
+      before.setEnd(range.startContainer, range.startOffset)
+      const fragment = before.cloneContents()
+      fragment.querySelectorAll('rt').forEach((n) => n.remove())
+      const pos = fragment.textContent.trimStart().length
       const target = reader.text.slice(pos, pos + 24)
       if (!getSelection().toString() && target) mine(target)
     }
@@ -810,12 +2433,21 @@ document.addEventListener('click', (e) => {
   if (!b) return
   const a = b.dataset.action,
     i = Number(b.dataset.i)
+  if (a === 'more')
+    return sheet(
+      'Mais',
+      '<div class="list">' +
+        Object.entries(tabs)
+          .slice(4, -1)
+          .map(([k, label]) => tile(k, k, label))
+          .join('') +
+        '</div>',
+    )
   if (tabs[a]) return go(a)
+  if (action(a, b.dataset.i, i)) return
   switch (a) {
     case 'begin':
-      queue = $('#app')
-        ._decks[i][1].queue.slice()
-        .sort((a, b) => Number(!a.reps) - Number(!b.reps) || a.due - b.due)
+      queue = $('#app')._decks[i][1].queue.slice()
       dayCount = 0
       question()
       break
@@ -829,7 +2461,13 @@ document.addEventListener('click', (e) => {
       question(true, 1)
       break
     case 'audio':
-      speak([recording(queue[0]), asset(ex?.voice)])
+      playCard(queue[0], ex)
+      break
+    case 'hard':
+      grade(2)
+      break
+    case 'easy':
+      grade(4)
       break
     case 'again':
       grade(1)
@@ -867,7 +2505,7 @@ document.addEventListener('click', (e) => {
     case 'pronounce': {
       const clip = recording(entryList[i])
       if (clip) speak([clip])
-      else notify('Não há gravação para esta leitura.')
+      else say(entryList[i].term)
       break
     }
     case 'use':
@@ -875,12 +2513,25 @@ document.addEventListener('click', (e) => {
         const selected = entryList[i]
         decks()
         dialog(selected.term)
-        const found = entryList.findIndex(r => r.definition === selected.definition && r.source === selected.source)
+        const found = entryList.findIndex(
+          (r) => r.definition === selected.definition && r.source === selected.source,
+        )
         if (found >= 0) useEntry(found)
       } else useEntry(i)
       break
     case 'file':
       Nagi.pick()
+      break
+    case 'cloud-new':
+      sheet(
+        'Criar sincronização',
+        '<p>Crie uma pasta privada vazia chamada <b>Nagi-Sync</b> no seletor do Android e selecione essa pasta. O provedor escolhido precisa permitir leitura e gravação de pastas.</p>' +
+          btn('cloud-init', 'Selecionar nova pasta', 'primary'),
+      )
+      break
+    case 'cloud-init':
+      closeDialog()
+      Nagi.newCloud()
       break
     case 'cloud-pick':
       Nagi.pickCloud()
@@ -894,7 +2545,7 @@ document.addEventListener('click', (e) => {
       locked = true
       $('#status').textContent = 'Sincronizando…'
       b.textContent = 'Sincronizando…'
-      Nagi.sync(JSON.stringify(changes(log,[...db.works,...log.works])))
+      Nagi.sync(JSON.stringify(changes(log, [...db.works, ...log.works])))
       break
     case 'update':
       Nagi.checkUpdate(Nagi.updateReady())
@@ -916,6 +2567,10 @@ window.goBack = () => {
   }
   if (page === 'session') {
     go('review')
+    return true
+  }
+  if (page !== 'home') {
+    go('home')
     return true
   }
   return false

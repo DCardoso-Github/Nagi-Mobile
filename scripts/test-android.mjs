@@ -5,6 +5,18 @@ import { unzipSync } from 'fflate'
 import { chromium, expect } from '@playwright/test'
 const version = JSON.parse(readFileSync('package.json')).version
 const apk = unzipSync(readFileSync('release/Nagi-Android-' + version + '.apk'))
+if (process.env.NAGI_UI_SOURCE === '1') {
+  const { buildSync } = await import('esbuild')
+  apk['assets/app.js'] = buildSync({
+    entryPoints: ['android/app.js'],
+    bundle: true,
+    loader: { '.txt': 'text' },
+    platform: 'browser',
+    target: 'chrome87',
+    write: false,
+  }).outputFiles[0].contents
+  apk['assets/app.css'] = readFileSync('android/assets/app.css')
+}
 const collection = {
   format: 'nagi/1',
   cards: [
@@ -35,8 +47,10 @@ const browser = await chromium.launch({ channel: 'msedge', headless: true })
 mkdirSync('.test-output', { recursive: true })
 try {
   for (const [width, height] of [
+    [320, 690],
     [390, 844],
     [1024, 768],
+    [1180, 820],
   ]) {
     const p = await browser.newPage({ viewport: { width, height }, isMobile: true, hasTouch: true })
     const errors = []
@@ -44,6 +58,8 @@ try {
     p.on('pageerror', (e) => errors.push(e.message))
     await p.route('https://nagi.invalid/**', (r) => {
       const key = new URL(r.request().url()).pathname.slice(1)
+      if (key.startsWith('page/'))
+        return r.fulfill({ contentType: 'image/png', body: Buffer.from(apk['assets/logo.png']) })
       const body =
         key === 'nagi.json'
           ? JSON.stringify(connectedCollection ? collection : {})
@@ -56,6 +72,7 @@ try {
         html: 'text/html',
         json: 'application/json',
         png: 'image/png',
+        woff2: 'font/woff2',
         css: 'text/css',
         txt: 'text/plain',
       }[key.split('.').pop()]
@@ -72,6 +89,9 @@ try {
           return true
         },
         hasDictionary: () => true,
+        pages: () => 4,
+        selectFile: (kind, work) => (window.picked = { kind, work }),
+        dictionaries: () => JSON.stringify([{ title: 'Teste', count: 1 }]),
         search: (q) =>
           JSON.stringify(
             q.startsWith('海')
@@ -94,15 +114,27 @@ try {
       p
         .locator(root + ' [data-action="' + a + '"]')
         .first()
-        .tap({ timeout: 4500 })
+        .tap({ timeout: 8500 })
     await p.goto('https://nagi.invalid/index.html')
-    await expect(p.locator('#app')).toContainText('0 cartões · 0 obras')
+    await expect(p.locator('#app')).toContainText('Estude japonês')
+    await shot('start')
+    await click('dict')
+    await p.fill('#q', '朝')
+    await click('find')
+    await expect(p.locator('#entries')).toContainText('manhã')
+    await p.locator('#settings').tap()
+    await click('pref')
+    await p.locator('#pref-theme').selectOption('Escuro')
+    await click('save-options', '#popup')
+    await expect(p.locator('html')).toHaveAttribute('data-theme', 'Escuro')
+    await p.locator('#theme').tap()
     await click('library', '#nav')
     await expect(p.locator('.work')).toHaveCount(0)
     await click('review', '#nav')
     await expect(p.locator('.deck')).toHaveCount(0)
     connectedCollection = true
     await p.reload()
+    await click('review', '#nav')
     await expect(p.locator('.deck')).toBeVisible()
     await shot('decks')
     await click('begin')
@@ -122,7 +154,7 @@ try {
     await shot('entry')
     await click('save', '#popup')
     await click('library')
-    await click('sync', '#nav')
+    await p.locator('#pending').tap()
     await shot('sync')
     const key = '192.168.1.1:50001 1234567812345678-1234567890'
     await p.fill('#code', key)
@@ -138,8 +170,130 @@ try {
     assert.equal(d.session_metrics[0].chars, 6)
     assert.equal(d.works[0].path, '')
     await p.reload()
+    await click('review', '#nav')
     await expect(p.locator('.deck')).toHaveCount(2)
     await expect(p.locator('#pending')).toContainText('pendente')
+    await p.evaluate(() => {
+      localStorage.clear()
+    })
+    connectedCollection = false
+    await p.reload()
+    await click('create')
+    await p.locator('#term').fill('日本語')
+    await p.locator('#definition').fill('língua japonesa')
+    await click('save', '#popup')
+    await expect(p.locator('#results')).toContainText('日本語')
+    await click('view-card')
+    await click('edit-card', '#popup')
+    await p.locator('#definition').fill('idioma japonês')
+    await click('save', '#popup')
+    await click('view-card')
+    await expect(p.locator('#popup')).toContainText('idioma japonês')
+    await click('trash-card', '#popup')
+    await expect(p.locator('#results')).toContainText('0 cartões')
+    await p.locator('#settings').tap()
+    await click('tools')
+    await click('trash')
+    await click('recover')
+    await click('review', '#nav')
+    await click('batch')
+    await p.locator('#batch').fill('海\tうみ\tmar\n海\tうみ\tmar\n朝\tあさ\tmanhã')
+    await expect(p.locator('#batch-info')).toContainText('2 para importar')
+    await click('batch-save', '#popup')
+    await expect(p.locator('#results')).toContainText('3 cartões')
+    await click('review', '#nav')
+    await click('deck-options')
+    await p.locator('#pref-newMax').fill('1')
+    await p.locator('#pref-front').selectOption('Palavra')
+    await click('save-options', '#popup')
+    await expect(p.locator('.deck .num')).toHaveText('1')
+    await click('begin')
+    await expect(p.locator('.term')).toBeVisible()
+    await click('answer')
+    await click('easy')
+    await p.reload()
+    await click('review', '#nav')
+    await expect(p.locator('.deck .num')).toHaveText('0')
+    await click('home', '#nav')
+    await click('progress')
+    await click('area')
+    await click('topic')
+    await expect(p.locator('#popup')).toBeVisible()
+    await click('prioritize', '#popup')
+    await p.locator('#scope').selectOption('Prioridades')
+    await expect(p.locator('#topics button')).toHaveCount(1)
+    await click('home', '#nav')
+    await click('add-work')
+    await click('import', '#popup')
+    assert.equal(await p.evaluate(() => window.picked.kind), 'library')
+    await p.evaluate(() =>
+      window.filesDone(
+        'library',
+        JSON.stringify([
+          { id: 'test', title: 'Local', path: 'media/0.txt', kind: 'Novel', changed: Date.now() },
+        ]),
+        '',
+      ),
+    )
+    await expect(p.locator('.work')).toHaveCount(1)
+    await click('read')
+    await expect(p.locator('#text')).toHaveText('青い海です。')
+    await click('after')
+    await click('mark')
+    await click('pref')
+    await p.locator('#pref-vertical').check()
+    await click('save-options', '#popup')
+    await expect(p.locator('#text')).toHaveClass(/vertical/)
+    await click('library')
+    await p.reload()
+    await click('read')
+    await expect(p.locator('#text')).toHaveText('次の行。')
+    await click('index')
+    await expect(p.locator('#popup')).toContainText('Marcadores')
+    await click('close', '#popup')
+    await click('library')
+    await click('work')
+    await click('trash-work', '#popup')
+    await expect(p.locator('.work')).toHaveCount(0)
+    await click('cards', '#nav')
+    await expect(p.locator('#work-filter')).toHaveCount(0)
+    await click('review', '#nav')
+    await click('new-deck')
+    await p.locator('#new-deck').fill('Japonês')
+    await click('save-deck', '#popup')
+    await expect(p.locator('.deck')).toHaveCount(2)
+    await p.evaluate(() =>
+      window.filesDone(
+        'library',
+        JSON.stringify([
+          { id: 'comic', title: 'Livro', path: 'media/1234-abcd.epub', kind: 'Mangá', changed: Date.now() },
+        ]),
+        '',
+      ),
+    )
+    await click('read')
+    await expect(p.locator('#position')).toHaveText('Página 1 / 4')
+    await click('pref')
+    await p.locator('#pref-spread').check()
+    await click('save-options', '#popup')
+    await expect(p.locator('.page.second')).toBeVisible()
+    await click('after')
+    await expect(p.locator('#position')).toHaveText('Página 3 / 4')
+    await expect(p.locator('[data-action=after]')).toBeDisabled()
+    await click('mine')
+    await expect(p.locator('#crop')).toBeVisible()
+    await click('close', '#popup')
+    await click('library')
+    await click('home', '#nav')
+    await click('progress')
+    await p.locator('#level').selectOption('N2')
+    await p.locator('[data-action="area"][data-i="grammar"]').tap()
+    await click('topic')
+    await expect(p.locator('#popup .meaning')).toBeVisible()
+    await click('close', '#popup')
+    await p.locator('[data-action="area"][data-i="kanji"]').tap()
+    await click('topic')
+    await expect(p.locator('#popup')).toContainText('Palavras com este kanji')
     assert.deepEqual(errors, [])
     console.log(width, 'OK · revisão, leitura, consulta, criação, envio, persistência')
     await p.close()

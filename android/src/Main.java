@@ -26,6 +26,9 @@ public final class Main extends Activity implements Pairing.Device {
     SQLiteDatabase dict,voice;
     Updates updates;
     Cloud cloud;
+    Files files;
+    Lexicon lexicon;
+    Speech speech;
     AtomicBoolean moving=new AtomicBoolean();
     String notice="";
     @Override public void onCreate(Bundle saved){
@@ -45,6 +48,9 @@ public final class Main extends Activity implements Pairing.Device {
         s.setMediaPlaybackRequiresUserGesture(false);
         updates=new Updates(this);
         cloud=new Cloud(this);
+        files=new Files(this);
+        lexicon=new Lexicon(this);
+        speech=new Speech(this);
         web.addJavascriptInterface(new Bridge(),"Nagi");
         web.setWebViewClient(new WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r){return true;}
@@ -52,13 +58,16 @@ public final class Main extends Activity implements Pairing.Device {
                 try{
                     if(!r.getUrl().toString().startsWith(HOME))throw new IOException();
                     String path=r.getUrl().getPath().substring(1);
+                    if(path.matches("(manrope|inter)\\.woff2"))return new WebResourceResponse("font/woff2",null,getAssets().open(path));
+                    if(path.equals("levels.json"))return bytes("application/json",lexicon.levels().getBytes(StandardCharsets.UTF_8));
+                    if(path.equals("notices.txt"))return new WebResourceResponse("text/plain","utf-8",getAssets().open(path));
                     if(path.matches("(index\\.html|app\\.js|app\\.css|logo\\.png)"))
                         return new WebResourceResponse(mime(path),path.endsWith(".png")?null:"utf-8",getAssets().open(path));
                     if(path.matches(MEDIA)||path.equals("nagi.json")){
                         if(path.equals("nagi.json")&&!new File(current,path).exists())return bytes("application/json","{}".getBytes());
                         return stream(new File(current,path),r.getRequestHeaders().get("Range"));
                     }
-                    if(path.matches("page/\\d+/media/\\w+\\.(zip|cbz|pdf)")){
+                    if(path.matches("page/\\d+/media/[a-zA-Z0-9_-]+\\.(zip|cbz|pdf|epub)")){
                         String[] a=path.split("/",3);
                         return page(a[2],Integer.parseInt(a[1]));
                     }
@@ -73,7 +82,7 @@ public final class Main extends Activity implements Pairing.Device {
         String ext=file.substring(file.lastIndexOf('.')+1);
         switch(ext){
             case "js":return "text/javascript";case "json":return "application/json";case "css":return "text/css";case "html":return "text/html";
-            case "mp4":return "video/mp4";case "wav":return "audio/wav";case "aac":return "audio/aac";
+            case "mov":return "video/quicktime";case "m4v":case "mp4":return "video/mp4";case "wav":return "audio/wav";case "aac":return "audio/aac";
             case "avif":return "image/avif";case "webp":return "image/webp";
             case "mkv":return "video/x-matroska";case "webm":return "video/webm";case "m4a":case "m4b":return "audio/mp4";
             case "opus":case "oga":return "audio/ogg";case "mp3":return "audio/mpeg";case "srt":case "vtt":return "text/plain";
@@ -154,23 +163,15 @@ public final class Main extends Activity implements Pairing.Device {
         }catch(Exception ignored){}
         return "";
     }
-    synchronized String lookup(String query){
-        if(query.isEmpty())return "[]";
-        try{
-            if(dict==null)dict=resource(new File(current,"dictionary.sqlite"));
-            String part=query.substring(0,Math.min(24,query.length()));
-            while(!part.isEmpty()){
-                JSONArray found=new JSONArray();
-                try(Cursor c=dict.rawQuery("SELECT term,reading,definition,dict FROM terms WHERE term=? OR reading=? ORDER BY score DESC LIMIT 30",new String[]{part,part})){
-                    while(c.moveToNext())found.put(new JSONObject().put("term",c.getString(0)).put("reading",c.getString(1)).put("definition",c.getString(2)).put("source",c.getString(3)).put("target",part));
-                }
-                if(found.length()>0)return found.toString();
-                part=part.substring(0,part.offsetByCodePoints(part.length(),-1));
-            }
-        }catch(Exception ignored){}
-        return "[]";
-    }
     class Bridge{
+        @JavascriptInterface public void selectFile(String kind,String work){
+            runOnUiThread(()->files.select(kind,work));
+        }
+        @JavascriptInterface public String dictionaries(){return lexicon.list();}
+        @JavascriptInterface public void speak(String text,float rate){runOnUiThread(()->speech.read(text,rate));}
+        @JavascriptInterface public void silence(){runOnUiThread(()->speech.stop());}
+        @JavascriptInterface public boolean bundled(){return new File(current,"dictionary.sqlite").exists();}
+
         @JavascriptInterface public String updateMessage(){return updates.message;}
         @JavascriptInterface public boolean updateReady(){return updates.ready;}
         @JavascriptInterface public boolean automatic(){return updates.enabled();}
@@ -182,10 +183,11 @@ public final class Main extends Activity implements Pairing.Device {
         }
         @JavascriptInterface public String pronunciation(String term,String reading){return pronounce(term,reading);}
         @JavascriptInterface public boolean hasVoice(){return new File(current,"pronunciation.sqlite").isFile();}
-        @JavascriptInterface public void pickCloud(){runOnUiThread(()->cloud.pick());}
+        @JavascriptInterface public void pickCloud(){runOnUiThread(()->cloud.pick(false));}
         @JavascriptInterface public boolean connected(){return cloud.connected();}
         @JavascriptInterface public void disconnect(){if(!moving.get())cloud.disconnect();}
         @JavascriptInterface public String cloudData(){return cloud.read();}
+        @JavascriptInterface public void newCloud(){runOnUiThread(()->cloud.pick(true));}
         @JavascriptInterface public void sync(String delta){cloud.sync(delta);}
         @JavascriptInterface public int pages(String path){
             if(!path.matches(MEDIA))return 0;
@@ -197,8 +199,8 @@ public final class Main extends Activity implements Pairing.Device {
                 try(ZipFile z=new ZipFile(file)){return images(z).size();}
             }catch(Exception e){return 0;}
         }
-        @JavascriptInterface public boolean hasDictionary(){return new File(current,"dictionary.sqlite").exists();}
-        @JavascriptInterface public String search(String query){return lookup(query);}
+        @JavascriptInterface public boolean hasDictionary(){return bundled()||lexicon.file().exists();}
+        @JavascriptInterface public String search(String query,String excluded){synchronized(Main.this){return lexicon.lookup(query,excluded);}}
         @JavascriptInterface public String journal(){return readState("journal");}
         @JavascriptInterface public boolean store(String data){
             if(moving.get())return false;
@@ -238,7 +240,8 @@ public final class Main extends Activity implements Pairing.Device {
     }
     @Override protected void onActivityResult(int request,int result,Intent intent){
         super.onActivityResult(request,result,intent);
-        if(request==42 && result==RESULT_OK && intent!=null){cloud.connect(intent);return;}
+        if(request>=Files.PICK&&request<=Files.RESTORE){files.open(request,result,intent);return;}
+        if((request==42||request==43) && result==RESULT_OK && intent!=null){cloud.connect(intent,request==43);return;}
         if(request!=41||result!=RESULT_OK||intent==null||!moving.compareAndSet(false,true))return;
         new Thread(()->{
             try(InputStream stream=getContentResolver().openInputStream(intent.getData())){
@@ -309,9 +312,12 @@ public final class Main extends Activity implements Pairing.Device {
                 notice="Recursos instalados. Seus cartões e revisões foram mantidos.";
                 return;
             }
-            if(new JSONObject(readState("journal")).optBoolean("dirty"))throw new IOException("Envie primeiro as alterações ao computador.");
+            JSONObject state=new JSONObject(readState("journal"));
+
+            if(state.optBoolean("dirty"))throw new IOException("Envie primeiro as alterações ao computador.");
+            files.keepLibrary(state,stage);
             closeResources();
-            for(String name:resources){
+            for(String name:new String[]{"dictionary.sqlite","pronunciation.sqlite","personal.sqlite"}){
                 File old=new File(current,name),next=new File(stage,name);
                 if(old.isFile()&&!next.exists())android.system.Os.link(old.getPath(),next.getPath());
             }
@@ -352,6 +358,6 @@ public final class Main extends Activity implements Pairing.Device {
     void finishTransfer(String msg){moving.set(false);runOnUiThread(()->web.evaluateJavascript("complete("+JSONObject.quote(msg)+")",null));}
     void fail(Exception e){moving.set(false);runOnUiThread(()->web.evaluateJavascript("failed("+JSONObject.quote(e.getMessage()==null?"Falha na transferência. Confira o código e a rede.":e.getMessage())+")",null));}
     @Override public void onBackPressed(){web.evaluateJavascript("goBack()",value->{if("false".equals(value))moveTaskToBack(true);});}
-    @Override protected void onPause(){web.evaluateJavascript("checkpoint()",null);super.onPause();}
-    @Override protected void onDestroy(){closeResources();web.destroy();super.onDestroy();}
+    @Override protected void onPause(){speech.stop();web.evaluateJavascript("checkpoint()",null);super.onPause();}
+    @Override protected void onDestroy(){speech.close();closeResources();web.destroy();super.onDestroy();}
 }

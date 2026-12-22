@@ -1,0 +1,162 @@
+package local.nagi.immersao;
+
+import android.database.Cursor;
+import android.database.sqlite.*;
+import android.util.JsonReader;
+import android.util.JsonToken;
+import org.json.*;
+import java.io.*;
+import java.util.*;
+import java.util.zip.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+/** Import a Yomitan term bank in a single transaction, one row at a time. */
+final class Lexicon {
+    final Main app;
+    Lexicon(Main owner){app=owner;}
+    File file(){return new File(app.current,"personal.sqlite");}
+    private static String part(JsonReader r,int depth)throws IOException{
+        if(depth>40)throw new IOException("Entrada aninhada demais.");
+        StringBuilder text=new StringBuilder();
+        switch(r.peek()){
+            case STRING: case NUMBER:return r.nextString();
+            case BEGIN_OBJECT:
+                r.beginObject();
+                while(r.hasNext()){
+                    String k=r.nextName();
+                    if("content".equals(k)||"text".equals(k))text.append(part(r,depth+1));
+                    else if("tag".equals(k)&&r.peek()==JsonToken.STRING){if(r.nextString().matches("br|div|li|p"))text.append('\n');}
+                    else r.skipValue();
+                }
+                r.endObject();break;
+            case BEGIN_ARRAY:
+                r.beginArray();
+                while(r.hasNext()){
+                    if(depth==0&&text.length()>0)text.append('\n');
+                    text.append(part(r,depth+1));
+                    if(text.length()>200000)throw new IOException("Verbete extenso demais.");
+                }
+                r.endArray();break;
+            default:r.skipValue();
+        }
+        return text.toString();
+    }
+    private static int bank(InputStream stream,SQLiteStatement write,String name)throws Exception{
+        int count=0;
+        try(JsonReader r=new JsonReader(new InputStreamReader(stream,UTF_8))){
+            r.beginArray();
+            while(r.hasNext()){
+                r.beginArray();
+                String term=r.nextString(),reading=r.nextString();
+                r.skipValue();r.skipValue();
+                int score=r.peek()==JsonToken.NUMBER?(int)r.nextDouble():0;
+                if(r.peek()==JsonToken.NULL)r.nextNull();
+                String meaning=part(r,0).trim().replaceAll("\\n{3,}","\n\n");
+                while(r.hasNext())r.skipValue();
+                r.endArray();
+                if(meaning.isEmpty()||term.isEmpty())continue;
+                write.bindString(1,term);write.bindString(2,reading.isEmpty()?term:reading);
+                write.bindString(3,meaning);write.bindString(4,name);write.bindLong(5,score);
+                write.executeInsert();count++;
+            }
+            r.endArray();
+        }
+        return count;
+    }
+    String install(InputStream in)throws Exception{
+        File temp=new File(app.getCacheDir(),"lexicon.zip");
+        try{
+            try(OutputStream out=new FileOutputStream(temp)){Files.copy(in,out,1024L<<20);}
+            try(ZipFile z=new ZipFile(temp)){
+                ZipEntry index=z.getEntry("index.json");
+                if(index==null)throw new IOException("Selecione o ZIP de um dicionário Yomitan.");
+                ByteArrayOutputStream buf=new ByteArrayOutputStream();
+                try(InputStream meta=z.getInputStream(index)){Files.copy(meta,buf,1<<20);}
+                String name=new JSONObject(buf.toString("UTF-8")).getString("title").trim();
+                if(name.isEmpty()||name.length()>200)throw new IOException();
+                app.current.mkdirs();
+                try(SQLiteDatabase db=SQLiteDatabase.openOrCreateDatabase(file(),null)){
+                    db.beginTransaction();
+                    try{
+                        db.execSQL("CREATE TABLE IF NOT EXISTS terms(term TEXT,reading TEXT,definition TEXT,dict TEXT,score INTEGER)");
+                        db.execSQL("CREATE INDEX IF NOT EXISTS spelling ON terms(term)");
+                        db.execSQL("CREATE INDEX IF NOT EXISTS kana ON terms(reading)");
+                        db.execSQL("CREATE INDEX IF NOT EXISTS origin ON terms(dict)");
+                        db.delete("terms","dict=?",new String[]{name});
+                        int count=0;
+                        long limit=2048L<<20;
+                        try(SQLiteStatement write=db.compileStatement("INSERT INTO terms VALUES(?,?,?,?,?)")){
+                            Enumeration<? extends ZipEntry> all=z.entries();
+                            while(all.hasMoreElements()){
+                                ZipEntry e=all.nextElement();
+                                if(!e.getName().matches("term_bank_\\d+\\.json"))continue;
+                                if(e.getSize()<0||e.getSize()>limit||e.getSize()>256L<<20)throw new IOException("Banco de termos extenso demais.");
+                                limit-=e.getSize();
+                                try(InputStream stream=z.getInputStream(e)){count+=bank(stream,write,name);}
+                            }
+                        }
+                        if(count==0)throw new IOException("O pacote não contém um banco de termos.");
+                        db.setTransactionSuccessful();
+                        return name+" · "+count+" entradas";
+                    }finally{db.endTransaction();}
+                }
+            }
+        }finally{temp.delete();}
+    }
+String levels(){
+        File bundled=new File(app.current,"dictionary.sqlite");
+        JSONArray rows=new JSONArray();
+        if(bundled.isFile())try(SQLiteDatabase db=Main.resource(bundled);
+            Cursor c=db.rawQuery("SELECT term,reading,info,dict FROM meta WHERE kind='freq' AND info GLOB '*N[1-5]*' LIMIT 30000",null)){
+            java.util.regex.Pattern pattern=java.util.regex.Pattern.compile("N[1-5]\\b");
+            while(c.moveToNext()){
+                JSONObject info=new JSONObject(c.getString(2).trim().startsWith("{")?c.getString(2):"{}");
+                Object freq=info.opt("frequency");
+                String value=freq instanceof JSONObject?((JSONObject)freq).optString("displayValue"):String.valueOf(freq);
+                java.util.regex.Matcher m=pattern.matcher(value);
+                if(m.find())rows.put(new JSONArray().put(c.getString(0)).put(c.getString(1)).put(m.group()).put(c.getString(3)));
+            }
+        }catch(Exception ignored){}
+        return rows.toString();
+    }
+    String list(){
+        JSONArray rows=new JSONArray();
+        if(file().exists())try(SQLiteDatabase db=Main.resource(file());
+          Cursor c=db.rawQuery("SELECT dict,count(*) FROM terms GROUP BY dict ORDER BY dict",null)){
+            while(c.moveToNext())rows.put(new JSONObject().put("title",c.getString(0)).put("count",c.getInt(1)));
+        }catch(Exception ignored){}
+        File bundled=new File(app.current,"dictionary.sqlite");
+        if(bundled.isFile())try(SQLiteDatabase db=Main.resource(bundled);
+          Cursor c=db.rawQuery("SELECT title,entries FROM packages ORDER BY title",null)){
+            while(c.moveToNext())rows.put(new JSONObject().put("title",c.getString(0)).put("count",c.getInt(1)));
+        }catch(Exception ignored){}
+        return rows.toString();
+    }
+    static void find(SQLiteDatabase db,JSONArray rows,String q,Set<String> hidden)throws Exception{
+        if(db==null)return;
+        try(Cursor c=db.rawQuery("SELECT term,reading,definition,dict FROM terms WHERE term=? OR reading=? ORDER BY score DESC LIMIT 300",new String[]{q,q})){
+            while(c.moveToNext()&&rows.length()<60){
+                if(hidden.contains(c.getString(3)))continue;
+                rows.put(new JSONObject().put("term",c.getString(0)).put("reading",c.getString(1))
+                    .put("definition",c.getString(2)).put("source",c.getString(3)).put("target",q));
+            }
+        }
+    }
+    String lookup(String query,String exclusions){
+        if(query.isEmpty())return "[]";
+        try(SQLiteDatabase personal=file().isFile()?Main.resource(file()):null){
+            if(app.dict==null&&new File(app.current,"dictionary.sqlite").isFile())app.dict=Main.resource(new File(app.current,"dictionary.sqlite"));
+            JSONArray disabled=new JSONArray(exclusions);
+            Set<String> hidden=new HashSet<>();
+            for(int i=0;i<disabled.length();i++)hidden.add(disabled.getString(i));
+            String part=query.substring(0,query.offsetByCodePoints(0,Math.min(24,query.codePointCount(0,query.length()))));
+            while(!part.isEmpty()){
+                JSONArray found=new JSONArray();
+                find(personal,found,part,hidden);find(app.dict,found,part,hidden);
+                if(found.length()>0)return found.toString();
+                part=part.substring(0,part.offsetByCodePoints(part.length(),-1));
+            }
+        }catch(Exception ignored){}
+        return "[]";
+    }
+}
