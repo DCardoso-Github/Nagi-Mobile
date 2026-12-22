@@ -1,3 +1,4 @@
+import { changes, combine } from './sync.js'
 import { unzipSync, strFromU8 } from 'fflate'
 const $ = (q) => document.querySelector(q)
 const esc = (s) =>
@@ -34,9 +35,11 @@ const tables = [
 ]
 let db = {},
   log = {},
+  disabled = new Set(),
   cards = [],
   examples = [],
   works = [],
+  sourceTitles = new Map(),
   page,
   backPage = 'review',
   audio,
@@ -57,7 +60,7 @@ function notify(s) {
   toastTimer = setTimeout(() => ($('#toast').hidden = true), 4500)
 }
 function pending() {
-  $('#pending').textContent = log.dirty ? 'Envio pendente ↑' : 'No aparelho'
+  $('#pending').textContent = Nagi.updateReady?.() ? 'Atualização disponível' : log.dirty ? 'Envio pendente ↑' : 'No aparelho'
 }
 function store() {
   log.dirty = true
@@ -71,17 +74,20 @@ function init() {
     db[k] ??= []
     log[k] ??= []
   }
-  cards = db.cards.concat(log.cards)
-  examples = db.examples.concat(log.examples)
+  const cloud = JSON.parse(Nagi.cloudData?.() || '[]')
+  const merged = combine(db, log, cloud)
+  cards = merged.cards
+  examples = merged.examples
+  disabled = merged.suspended
+  sourceTitles = new Map()
+  for (const source of [...cloud.flatMap(peer => peer.works || []), ...log.works, ...db.works]) {
+    if (typeof source?.title === 'string' && source.title.trim()) sourceTitles.set(source.id, source.title)
+  }
   works = db.works.filter((w) => asset(w.path))
   for (const record of log.works) {
     const w = works.find((x) => x.id === record.id)
     if (w)
       Object.assign(w, { position: record.position, progress: record.progress, changed: record.changed })
-  }
-  const states = new Map(log.reviews.map((r) => [r.card, r]))
-  for (const c of cards) {
-    if (states.has(c.id)) c.due = states.get(c.id).due
   }
   pending()
 }
@@ -118,7 +124,7 @@ function stopAudio() {
 }
 function speak(files) {
   stopAudio()
-  const [src, ...rest] = files.filter(asset)
+  const [src, ...rest] = files.filter(f => asset(f) || (typeof f === 'string' && /^data:audio\/(ogg|mpeg);base64,/.test(f)))
   if (!src) return
   const sound = (audio = new Audio(src))
   const next = () => {
@@ -126,6 +132,18 @@ function speak(files) {
   }
   sound.onended = sound.onerror = next
   sound.play().catch(next)
+}
+function recording(c) {
+  return asset(c.word_audio) || Nagi.pronunciation?.(c.term, c.reading || '')
+}
+window.updateStatus = () => {
+  const message = $('#update-status')
+  const ready = Nagi.updateReady?.()
+  if (message) {
+    message.textContent = Nagi.updateMessage?.() || 'Verifique se há uma versão nova.'
+    $('#app [data-action="update"]').textContent = ready ? 'Instalar atualização' : 'Verificar atualizações'
+  }
+  if (ready) $('#pending').textContent = 'Atualização disponível'
 }
 function go(key) {
   if (locked) return
@@ -136,23 +154,36 @@ function go(key) {
   if (key === 'dict') return dictionary()
   screen(
     'sync',
-    '<h1>Transferir</h1><div class="split stack"><div class="box stack"><div class="eyebrow">Computador e Android</div><h2>Conexão pela rede local</h2><p class="hint">No computador, abra Revisar → Transferir dados. Escolha enviar ou receber e use o código exibido.</p><label>Endereço<input id="address" placeholder="192.168.1.12:52120" autocomplete="off"></label><label>Código de uso único<input id="code" placeholder="Cole aqui a conexão" autocomplete="off" autocapitalize="none" spellcheck="false"></label>' +
+    '<h1>Transferir</h1><div class="split stack"><div class="stack"><section class="box stack"><div class="eyebrow">Nuvem</div><h2>Cartões e revisões</h2>' +
+      (Nagi.connected?.()
+        ? '<p class="hint">Pasta Nagi-Sync conectada. Sincronize depois de estudar para compartilhar cartões, exemplos e respostas.</p>' +
+          btn('cloud-sync', icon('sync') + ' Sincronizar agora', 'primary') + btn('cloud-off','Desconectar pasta')
+        : '<p class="hint">Escolha a pasta privada Nagi-Sync criada no computador. Use uma pasta disponível para leitura e gravação no aparelho.</p>' +
+          btn('cloud-pick','Conectar pasta', 'sub')) +
+      '</section><div class="box stack"><div class="eyebrow">Computador e Android</div><h2>Conexão pela rede local</h2><p class="hint">No computador, abra Revisar → Transferir dados. Escolha enviar ou receber e use o código exibido.</p><label>Endereço<input id="address" placeholder="192.168.1.12:52120" autocomplete="off"></label><label>Código de uso único<input id="code" placeholder="Cole aqui a conexão" autocomplete="off" autocapitalize="none" spellcheck="false"></label>' +
       btn('connect', 'Conectar', 'primary') +
-      '<p role="status" id="status" class="hint"></p></div><div class="stack"><div class="box stack"><h2>Minha coleção</h2><p>' +
+      '<p role="status" id="status" class="hint"></p></div></div><div class="stack"><div class="box stack"><h2>Minha coleção</h2><p>' +
       num(cards.length) +
       (cards.length === 1 ? ' cartão · ' : ' cartões · ') +
       works.length +
       (works.length === 1 ? ' obra' : ' obras') +
       '</p><small>' +
       (Nagi.hasDictionary() ? 'Dicionários disponíveis offline' : 'Nenhum dicionário transferido') +
+      (Nagi.hasVoice?.() ? ' · Pronúncias disponíveis' : '') +
       '</small><p class="hint">' +
       (log.dirty
-        ? 'Envie as alterações antes de receber outro pacote.'
+        ? 'Envie primeiro as alterações pela rede local para substituir a coleção. Você pode instalar um pacote de recursos a qualquer momento.'
         : 'Um novo pacote substitui a seleção deste aparelho. Os dicionários permanecem até você enviar outros.') +
       '</p>' +
       btn('file', 'Abrir arquivo .nagi', 'sub') +
-      '</div></div></div>',
+      '</div><section class="box stack"><div class="eyebrow">Nagi Mobile ' + esc(Nagi.version?.()) +
+      '</div><h2>Atualizações</h2><label class="auto"><input type="checkbox" id="auto-update" ' +
+      (Nagi.automatic?.() ? 'checked' : '') +
+      '>Baixar novas versões automaticamente</label><small role="status" id="update-status"></small>' +
+      btn('update','Verificar atualizações','sub') + '</section></div></div>',
   )
+  window.updateStatus()
+  $('#auto-update').onchange = e => Nagi.toggleAutomatic(e.target.checked)
   $('#code').oninput = () => {
     const parts = $('#code').value.trim().split(/\s+/)
     if (parts.length === 2) {
@@ -180,9 +211,6 @@ function connect() {
   Nagi.connect(code, delta())
 }
 function decks() {
-  const disabled = new Set(
-    (db.settings || []).filter((s) => s.key.startsWith('suspended:')).map((s) => s.key.slice(10)),
-  )
   const now = Date.now()
   const groups = new Map()
   for (const c of cards) {
@@ -219,9 +247,9 @@ function decks() {
       (total === 1 ? ' disponível' : ' disponíveis') +
       '</small></div><div class="decks">' +
       (list ||
-        '<p>Envie um baralho pelo computador para começar.</p>' +
+        '<p>Crie seu primeiro cartão ou envie um baralho pelo computador.</p>' +
           btn('sync', 'Transferir dados', 'primary')) +
-      '</div>',
+      '</div>' + btn('create','＋ Criar cartão','sub'),
   )
   $('#app')._decks = items
 }
@@ -261,6 +289,17 @@ function highlight(sentence, target, offset) {
         '</mark>' +
         esc(sentence.slice(i + target.length))
 }
+// Keep dictionary line breaks and examples while escaping all imported text.
+function definition(text) {
+  return String(text || '').split(/\r?\n/).filter(line => line.trim()).map((raw) => {
+    const line = raw.trim()
+    const sense = line.match(/^([①-⑳])\s*(.+)$/u)
+    if (sense) return '<div class="sense"><span>' + (sense[1].codePointAt(0) - 0x245f) + '</span><div>' + esc(sense[2]) + '</div></div>'
+    if (/^「/.test(line)) return '<div class="usage">' + esc(line) + '</div>'
+    if (/^［[^］]+］/.test(line) || /【.+】$/.test(line)) return '<div class="reading">' + esc(line) + '</div>'
+    return '<div>' + esc(line) + '</div>'
+  }).join('')
+}
 function question(answer = false, step = 0) {
   const c = queue[0]
   if (!c) {
@@ -289,16 +328,26 @@ function question(answer = false, step = 0) {
         '</div>'
       : ''
   const translation = ex && db.anki_context?.find((x) => x.example === ex.id)?.translation
-  const showAudio = answer && (asset(c.word_audio) || asset(ex?.voice))
+  const readingAudio = answer && !grammar && recording(c)
+  const showAudio = answer && (readingAudio || asset(ex?.voice))
+  const origin = ex && sourceTitles.get(ex.work)
+  const image = answer && asset(ex?.image)
+  const label = answer || !sentence || grammar
+    ? '<div class="headword" lang="ja">' +
+      (answer && c.reading && c.reading !== c.term ? '<b>' + esc(c.reading) + '</b>' : '') +
+      '<div class="term">' + esc(c.term) + '</div>' +
+      (showAudio ? btn('audio', icon('sound') + ' Ouvir', 'listen') : '') + '</div>'
+    : ''
   const content =
-    (answer || !sentence || grammar ? '<div class="term" lang="ja">' + esc(c.term) + '</div>' : '') +
-    (answer && c.reading !== c.term ? '<b lang="ja">' + esc(c.reading) + '</b>' : '') +
-    (answer && asset(ex?.image) ? '<img src="' + asset(ex.image) + '" alt="">' : '') +
+    '<div class="context' + (image ? ' illustrated' : '') + '">' + label +
+    (image ? '<img src="' + image + '" alt="Cena da obra">' : '') + '</div>' +
     (sentence ? '<div lang="ja" class="jp">' + sentence + '</div>' : '') +
     (answer && translation ? '<small>' + esc(translation) + '</small>' : '') +
+    (answer && origin ? '<small class="origin">' + esc(origin) + '</small>' : '') +
     more +
-    (showAudio ? btn('audio', icon('sound') + ' Ouvir', 'sub') : '') +
-    (answer ? '<div class="line meaning">' + esc(c.definition) + '</div>' : '')
+    (answer ? '<div class="line meaning">' +
+      (c.source ? '<span class="dictionary">' + esc(c.source) + '</span>' : '') +
+      '<div lang="ja">' + definition(c.definition) + '</div></div>' : '')
   screen(
     'session',
     '<div class="row">' +
@@ -308,7 +357,7 @@ function question(answer = false, step = 0) {
       (queue.length === 1 ? ' restante' : ' restantes') +
       '</small>' +
       btn('inspect', icon('dict') + ' Consultar') +
-      '</div><section class="box card stack"><small>' +
+      '</div><section class="box card stack' + (answer ? ' revealed' : '') + '"><small>' +
       esc(c.deck.replaceAll('::', ' › ')) +
       '</small>' +
       content +
@@ -318,7 +367,7 @@ function question(answer = false, step = 0) {
         : btn('answer', 'Mostrar resposta', 'primary')) +
       '</div>',
   )
-  if (answer && !grammar && !step) speak([c.word_audio, ex?.voice])
+  if (answer && !grammar && !step) speak([readingAudio, asset(ex?.voice)])
 }
 function library() {
   screen(
@@ -372,17 +421,17 @@ function search() {
   $('#entries').innerHTML =
     entryList
       .map((r, i) =>
-        btn(
+        '<div class="result">' + btn(
           'use',
           '<b>' +
             esc(r.term + ' ・ ' + r.reading) +
             '</b><small>' +
             esc(r.source) +
-            '</small><br>' +
-            esc(r.definition),
+            '</small>' +
+            '<div class="meaning" lang="ja">' + definition(r.definition) + '</div>',
           'entry',
           i,
-        ),
+        ) + (Nagi.hasVoice?.() ? btn('pronounce',icon('sound') + ' Ouvir','sub',i) : '') + '</div>',
       )
       .join('') ||
     '<small>' +
@@ -404,10 +453,12 @@ function closeDialog() {
   $('#shade').hidden = true
   $('#popup').innerHTML = ''
 }
+const mobileSource = { id: 'nagi:mobile', title: 'Nagi Mobile', kind: 'Estudo', path:'', subtitle:'', cover:'', position:0, changed:0, progress:'', status:'Em andamento' }
 function dialog(query = '', only = false) {
   stopAudio()
   const sentence = reader?.text || ''
-  const w = reader?.w
+  const w = reader?.w || mobileSource
+  entryList = []
   const folders = Array.from(new Set(['Imersão', ...cards.map((c) => c.deck)]))
   $('#shade').hidden = false
   $('#popup').innerHTML =
@@ -450,8 +501,9 @@ function saveCard() {
     target = value('target') || term
   if (!term || !definition || !sentence.includes(target))
     return notify('Confira a palavra, a definição e o destaque na frase.')
-  const w = reader.w,
+  const w = reader?.w || mobileSource,
     now = Date.now()
+  if (!reader && !log.works.some(x => x.id === w.id)) log.works.push({...w})
   let c = cards.find(
     (x) =>
       x.deck === deck &&
@@ -485,7 +537,7 @@ function saveCard() {
     cards.push(c)
     log.cards.push(c)
   }
-  const pos = reader.position || 0
+  const pos = reader?.position || 0
   if (
     examples.some((e) => e.card === c.id && e.sentence === sentence && e.work === w.id && e.pos === pos)
   )
@@ -523,6 +575,7 @@ function saveCard() {
   log.examples.push(sample)
   store()
   closeDialog()
+  if (!reader) decks()
   notify('Cartão salvo em ' + deck)
 }
 function epub(bytes) {
@@ -776,7 +829,7 @@ document.addEventListener('click', (e) => {
       question(true, 1)
       break
     case 'audio':
-      speak([queue[0].word_audio, ex?.voice])
+      speak([recording(queue[0]), asset(ex?.voice)])
       break
     case 'again':
       grade(1)
@@ -808,12 +861,43 @@ document.addEventListener('click', (e) => {
     case 'find':
       search()
       break
+    case 'create':
+      dialog()
+      break
+    case 'pronounce': {
+      const clip = recording(entryList[i])
+      if (clip) speak([clip])
+      else notify('Não há gravação para esta leitura.')
+      break
+    }
     case 'use':
-      useEntry(i)
+      if (page === 'dict' && $('#shade').hidden) {
+        const selected = entryList[i]
+        decks()
+        dialog(selected.term)
+        const found = entryList.findIndex(r => r.definition === selected.definition && r.source === selected.source)
+        if (found >= 0) useEntry(found)
+      } else useEntry(i)
       break
     case 'file':
-      if (log.dirty) notify('Envie as alterações pendentes antes de substituir a coleção.')
-      else Nagi.pick()
+      Nagi.pick()
+      break
+    case 'cloud-pick':
+      Nagi.pickCloud()
+      break
+    case 'cloud-off':
+      Nagi.disconnect()
+      init()
+      go('sync')
+      break
+    case 'cloud-sync':
+      locked = true
+      $('#status').textContent = 'Sincronizando…'
+      b.textContent = 'Sincronizando…'
+      Nagi.sync(JSON.stringify(changes(log,[...db.works,...log.works])))
+      break
+    case 'update':
+      Nagi.checkUpdate(Nagi.updateReady())
       break
     case 'connect':
       connect()

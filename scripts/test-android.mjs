@@ -40,12 +40,13 @@ try {
   ]) {
     const p = await browser.newPage({ viewport: { width, height }, isMobile: true, hasTouch: true })
     const errors = []
+    let connectedCollection = false
     p.on('pageerror', (e) => errors.push(e.message))
     await p.route('https://nagi.invalid/**', (r) => {
       const key = new URL(r.request().url()).pathname.slice(1)
       const body =
         key === 'nagi.json'
-          ? JSON.stringify(collection)
+          ? JSON.stringify(connectedCollection ? collection : {})
           : key === 'media/0.txt'
             ? '青い海です。\n次の行。'
             : apk['assets/' + key]
@@ -95,6 +96,13 @@ try {
         .first()
         .tap({ timeout: 4500 })
     await p.goto('https://nagi.invalid/index.html')
+    await expect(p.locator('#app')).toContainText('0 cartões · 0 obras')
+    await click('library', '#nav')
+    await expect(p.locator('.work')).toHaveCount(0)
+    await click('review', '#nav')
+    await expect(p.locator('.deck')).toHaveCount(0)
+    connectedCollection = true
+    await p.reload()
     await expect(p.locator('.deck')).toBeVisible()
     await shot('decks')
     await click('begin')

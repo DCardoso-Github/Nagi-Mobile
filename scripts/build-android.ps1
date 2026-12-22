@@ -1,4 +1,4 @@
-param([string]$Sdk = "$PSScriptRoot\..\.tools\android")
+param([string]$Sdk = "$PSScriptRoot\..\.tools\android", [string]$SigningDirectory = $env:NAGI_SIGNING_DIR)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
@@ -19,13 +19,16 @@ try {
   Invoke-AndroidBuildTool '.\node_modules\.bin\esbuild.cmd' @('android/app.js','--bundle','--platform=browser','--target=chrome87',"--outfile=$build\assets\app.js")
   Invoke-AndroidBuildTool "$tools\aapt2.exe" @('compile','--dir','android/res','-o',"$build\res.zip")
   Invoke-AndroidBuildTool "$tools\aapt2.exe" @('link','-o',"$build\base.apk",'-I',$jar,'--manifest','android/AndroidManifest.xml','-A',"$build\assets","$build\res.zip")
-  Invoke-AndroidBuildTool javac.exe @('-encoding','UTF-8','--release','8','-classpath',$jar,'-d',"$build\classes",'android/src/Pairing.java','android/src/Main.java')
+  Invoke-AndroidBuildTool javac.exe @('-encoding','UTF-8','--release','8','-classpath',$jar,'-d',"$build\classes",'android/src/Pairing.java','android/src/Main.java','android/src/Updates.java','android/src/UpdateResult.java','android/src/Cloud.java')
   Invoke-AndroidBuildTool jar.exe @('cf',"$build\classes.jar",'-C',"$build\classes",'.')
   Invoke-AndroidBuildTool java.exe @('-cp',"$tools\lib\d8.jar",'com.android.tools.r8.D8','--release','--min-api','26','--lib',$jar,'--output',$build,"$build\classes.jar")
   Invoke-AndroidBuildTool jar.exe @('uf',"$build\base.apk",'-C',$build,'classes.dex')
   Invoke-AndroidBuildTool "$tools\zipalign.exe" @('-f','4',"$build\base.apk","$build\aligned.apk")
-  $key="$Sdk\nagi.keystore"
-  $secret="$Sdk\signing.txt"
+  if (!$SigningDirectory) { $SigningDirectory=$Sdk }
+  New-Item -ItemType Directory -Force -Path $SigningDirectory | Out-Null
+  $key=Join-Path $SigningDirectory 'nagi.keystore'
+  $secret=Join-Path $SigningDirectory 'signing.txt'
+  if ((Test-Path -LiteralPath $key) -ne (Test-Path -LiteralPath $secret)) { throw 'Assinatura incompleta. Restaure os dois arquivos.' }
   if(!(Test-Path -LiteralPath $key)) {
     $env:NAGI_SIGN_PASS = [Guid]::NewGuid().ToString("N")
     Set-Content -NoNewline -LiteralPath $secret -Encoding ascii -Value $env:NAGI_SIGN_PASS

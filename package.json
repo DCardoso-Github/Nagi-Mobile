@@ -1,11 +1,11 @@
 {
   "name": "nagi-mobile",
-  "version": "0.22.0",
+  "version": "0.24.2",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "powershell.exe -NoProfile -File scripts/build-android.ps1",
-    "test": "node scripts/test-android.mjs"
+    "test": "node --test scripts/sync.test.mjs && node scripts/test-android.mjs"
   },
   "dependencies": {
     "fflate": "0.8.4"
