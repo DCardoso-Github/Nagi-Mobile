@@ -5,15 +5,36 @@ try {
   $Sdk = (Resolve-Path -LiteralPath $Sdk).Path
   $env:JAVA_HOME = "$Sdk\jdk"
   $env:Path = "$env:JAVA_HOME\bin;$env:Path"
-  $jar = "$Sdk\platform\android.jar"
-  $tools = "$Sdk\tools"
+  $env:GRADLE_USER_HOME = "$Sdk\gradle-cache"
+  $env:ANDROID_USER_HOME = "$Sdk\android-user"
+  $env:ANDROID_HOME = $Sdk
+  $env:ANDROID_SDK_ROOT = $Sdk
+  $gradle = "$Sdk\gradle-8.11.1\bin\gradle.bat"
+  if (!(Test-Path -LiteralPath $gradle)) {
+    $zip = "$Sdk\gradle-8.11.1-bin.zip"
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://services.gradle.org/distributions/gradle-8.11.1-bin.zip' -OutFile $zip
+    if ((Get-FileHash -LiteralPath $zip).Hash -ne 'f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6') {
+      throw 'O arquivo do Gradle não passou na verificação.'
+    }
+    Expand-Archive -LiteralPath $zip -DestinationPath $Sdk -Force
+  }
+  # Accept the original portable SDK layout and the standard one.
+  if (!(Test-Path "$Sdk\platforms\android-35\android.jar")) {
+    New-Item -ItemType Directory -Force "$Sdk\platforms" | Out-Null
+    Copy-Item -LiteralPath "$Sdk\platform" -Destination "$Sdk\platforms\android-35" -Recurse
+  }
+  if (!(Test-Path "$Sdk\build-tools\35.0.0\aapt2.exe")) {
+    New-Item -ItemType Directory -Force "$Sdk\build-tools" | Out-Null
+    Copy-Item -LiteralPath "$Sdk\tools" -Destination "$Sdk\build-tools\35.0.0" -Recurse
+  }
+  $tools = "$Sdk\build-tools\35.0.0"
   $build = "$Sdk\build"
   $target = "$pwd\release\Nagi-Android-$((Get-Content -Raw package.json | ConvertFrom-Json).version).apk"
   function Invoke-AndroidBuildTool([string]$tool, [string[]]$params) {
     & $tool @params
     if ($LASTEXITCODE -ne 0){ throw "Falha em $tool" }
   }
-  New-Item -ItemType Directory -Force $build, "$build\classes","$build\assets","$pwd\release" | Out-Null
+  New-Item -ItemType Directory -Force $build, "$build\assets","$pwd\release" | Out-Null
   $msClient = if ($env:NAGI_MICROSOFT_CLIENT_ID) { [guid]$env:NAGI_MICROSOFT_CLIENT_ID } else { [guid]'8fa9e84d-fb14-4919-b1eb-f9922402c357' }
   [IO.File]::WriteAllText("$build\assets\microsoft.txt", $msClient.ToString())
   Copy-Item -LiteralPath android/dictionaries.json -Destination "$build\assets\dictionaries.json" -Force
@@ -24,28 +45,31 @@ try {
   }
   Get-Content -Encoding UTF8 THIRD_PARTY/*.txt | Set-Content -LiteralPath "$build\assets\notices.txt" -Encoding UTF8
   Invoke-AndroidBuildTool '.\node_modules\.bin\esbuild.cmd' @('android/app.js','--bundle','--platform=browser','--target=chrome87','--loader:.txt=text','--minify',"--outfile=$build\assets\app.js")
-  Invoke-AndroidBuildTool "$tools\aapt2.exe" @('compile','--dir','android/res','-o',"$build\res.zip")
-  Invoke-AndroidBuildTool "$tools\aapt2.exe" @('link','-o',"$build\base.apk",'-I',$jar,'--manifest','android/AndroidManifest.xml','-A',"$build\assets","$build\res.zip")
-  Invoke-AndroidBuildTool javac.exe @('-encoding','UTF-8','--release','8','-classpath',$jar,'-d',"$build\classes",'android/src/Pairing.java','android/src/WorkTransfer.java','android/src/Main.java','android/src/Drive.java','android/src/DriveAssets.java','android/src/AudioClip.java','android/src/Updates.java','android/src/UpdateResult.java','android/src/Cloud.java','android/src/Files.java','android/src/SeriesTitle.java','android/src/Lexicon.java','android/src/Speech.java')
-  Invoke-AndroidBuildTool jar.exe @('cf',"$build\classes.jar",'-C',"$build\classes",'.')
-  Invoke-AndroidBuildTool java.exe @('-cp',"$tools\lib\d8.jar",'com.android.tools.r8.D8','--release','--min-api','26','--lib',$jar,'--output',$build,"$build\classes.jar")
-  Invoke-AndroidBuildTool jar.exe @('uf',"$build\base.apk",'-C',$build,'classes.dex')
-  Invoke-AndroidBuildTool "$tools\zipalign.exe" @('-f','4',"$build\base.apk","$build\aligned.apk")
+  Invoke-AndroidBuildTool $gradle @('--console=plain',"-PnagiAssets=$build\assets",'testReleaseUnitTest','assembleRelease')
+  $unsigned = "$pwd\build\outputs\apk\release\NagiMobile-release-unsigned.apk"
+  if (!(Test-Path -LiteralPath $unsigned)) {throw 'O APK de distribuição não foi gerado.'}
   if (!$SigningDirectory) { $SigningDirectory=$Sdk }
   New-Item -ItemType Directory -Force -Path $SigningDirectory | Out-Null
   $key=Join-Path $SigningDirectory 'nagi.keystore'
   $secret=Join-Path $SigningDirectory 'signing.txt'
   if ((Test-Path -LiteralPath $key) -ne (Test-Path -LiteralPath $secret)) { throw 'Assinatura incompleta. Restaure os dois arquivos.' }
   if(!(Test-Path -LiteralPath $key)) {
+    if ($SigningDirectory -ne $Sdk) { throw 'Assinatura de distribuição ausente. Confira NAGI_SIGNING_DIR.' }
     $env:NAGI_SIGN_PASS = [Guid]::NewGuid().ToString("N")
     Set-Content -NoNewline -LiteralPath $secret -Encoding ascii -Value $env:NAGI_SIGN_PASS
     Invoke-AndroidBuildTool keytool.exe @('-genkeypair','-keystore',$key,'-alias','nagi','-keyalg','RSA','-keysize','3072','-validity','12000','-storepass:env','NAGI_SIGN_PASS','-dname','CN=Nagi Local')
   }else{
     $env:NAGI_SIGN_PASS=Get-Content -Raw -LiteralPath $secret
   }
-  Invoke-AndroidBuildTool java.exe @('-jar',"$tools\lib\apksigner.jar",'sign','--ks',$key,'--ks-pass','env:NAGI_SIGN_PASS','--out',$target,"$build\aligned.apk")
+  Invoke-AndroidBuildTool java.exe @('-jar',"$tools\lib\apksigner.jar",'sign','--ks',$key,'--ks-pass','env:NAGI_SIGN_PASS','--out',$target,$unsigned)
   Invoke-AndroidBuildTool java.exe @('-jar',"$tools\lib\apksigner.jar",'verify','--verbose',$target)
   Invoke-AndroidBuildTool "$tools\zipalign.exe" @('-c','4',$target)
+  if ($SigningDirectory -ne $Sdk) {
+    $cert = & java.exe -jar "$tools\lib\apksigner.jar" verify --print-certs $target
+    if ($LASTEXITCODE -ne 0 -or !($cert -match 'SHA-1 digest: 7aeb1139277eef71ad1493968698b72a1a733324$')) {
+      throw 'A assinatura de distribuição difere da registrada para o Google Drive.'
+    }
+  }
   (Get-FileHash -LiteralPath $target).Hash|Set-Content -Encoding ascii -LiteralPath "$target.sha256"
   Get-Item -LiteralPath $target |Select-Object Name,Length
 }finally{

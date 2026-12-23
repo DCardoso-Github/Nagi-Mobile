@@ -66,7 +66,7 @@ export function restoreStudy(log,db,peers){
   for(const [name,v] of Object.entries(db.options||{}))imported['deck/'+name]={value:decodeStudy(v),updated:stamp}
   for(const row of db.settings||[]){
     if(row.key==='review.schedule')imported.schedule={value:decodeStudy(row.value),updated:stamp}
-    if(row.key.startsWith('learn:deck:')&&row.key.length>11&&!Object.hasOwn(log.decks,row.key.slice(11)))
+    if(row.key.startsWith('learn:deck:')&&row.key.length>11&&!Object.prototype.hasOwnProperty.call(log.decks,row.key.slice(11)))
       Object.defineProperty(log.decks,row.key.slice(11),{value:{},writable:true,enumerable:true,configurable:true})
   }
   log.study=mergeStudy(fallback,imported,...peers.map(p=>p.study),log.study)

@@ -4,6 +4,9 @@ release/
 target/
 gen/
 .tools/
+.gradle/
+build/
+local.properties
 .test-output/
 .env*
 *.sqlite*

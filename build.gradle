@@ -1,0 +1,29 @@
+plugins {
+    id 'com.android.application' version '8.9.2'
+}
+
+android {
+    namespace 'local.nagi.immersao.mobile'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'local.nagi.immersao.mobile'
+        minSdk 26
+        targetSdk 35
+        versionName new groovy.json.JsonSlurper().parse(file('package.json')).version
+        versionCode 253
+    }
+    sourceSets {
+        main {
+            manifest.srcFile 'android/AndroidManifest.xml'
+            java.srcDirs = ['android/src']
+            res.srcDirs = ['android/res']
+            assets.srcDirs = [providers.gradleProperty('nagiAssets').getOrElse('.tools/android/build/assets')]
+        }
+        test.java.srcDirs = ['android/tests']
+    }
+}
+
+dependencies {
+    implementation 'com.google.android.gms:play-services-auth:22.0.0'
+    testImplementation 'junit:junit:4.13.2'
+}

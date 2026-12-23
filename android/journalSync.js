@@ -2,6 +2,9 @@ import {activity} from './activity.js'
 import {mergeStudy} from './studySync.js'
 import { changes } from './sync.js'
 
+// Both snapshots are JSON records. Older Android WebViews lack structuredClone.
+export const copyState=value=>typeof structuredClone==='function'?structuredClone(value):JSON.parse(JSON.stringify(value))
+
 // A phone may have received a desktop export long before either device signs in.
 // Include the export's study data on first publication, never its local file names.
 function transferred(db){
@@ -23,7 +26,7 @@ function transferred(db){
 
 // Merge just fields actually edited on this device. Never send local paths or playback URLs.
 export function publishJournal({previous,device,vault,peers=[]}, log,db,baseline){
-  const doc=structuredClone(previous||{version:1,device,vault,cards:{},examples:{},reviews:[],works:[],attachments:[]})
+  const doc=copyState(previous||{version:1,device,vault,cards:{},examples:{},reviews:[],works:[],attachments:[]})
   doc.study=mergeStudy(previous?.study,...peers.map(p=>p.study),log.study)
   const sources=[...db.works,...log.works,...log.library].filter(w=>!log.trash[w.id])
   const delta=changes(log,sources)
@@ -54,13 +57,13 @@ export function publishJournal({previous,device,vault,peers=[]}, log,db,baseline
       doc[type][id]={body,clock}
     }
     for(const row of [...delta[type],...existing[type]]){
-      if(!Object.hasOwn(doc[type],row.id)&&!old.has(row.id)&&!known.has(row.id)&&!log.trash[row.card||row.id])update(row.id,row)
+      if(!Object.prototype.hasOwnProperty.call(doc[type],row.id)&&!old.has(row.id)&&!known.has(row.id)&&!log.trash[row.card||row.id])update(row.id,row)
     }
     for(const [id,patch] of Object.entries(edits)){
       const base=old.get(id)||doc[type][id]||known.get(id)
       if(!base||log.trash[id]||!patch)continue
       const body={...base.body}
-      for(const field of allowed)if(Object.hasOwn(patch,field))body[field]=patch[field]
+      for(const field of allowed)if(Object.prototype.hasOwnProperty.call(patch,field))body[field]=patch[field]
       if(JSON.stringify(body)!==JSON.stringify(base.body)&&JSON.stringify(body)!==JSON.stringify(doc[type][id]?.body))update(id,body,base)
     }
   }

@@ -289,7 +289,7 @@ public final class Main extends Activity implements Pairing.Device {
     }
     @Override protected void onActivityResult(int request,int result,Intent intent){
         super.onActivityResult(request,result,intent);
-        if(request==Drive.PICK){drive.chosen(result,intent);return;}
+        if(drive.google.result(request,result,intent))return;
         if(request>=Files.PICK&&request<=Files.RESTORE){files.open(request,result,intent);return;}
         if((request==42||request==43) && result==RESULT_OK && intent!=null){cloud.connect(intent,request==43);return;}
         if(request!=41||result!=RESULT_OK||intent==null||!moving.compareAndSet(false,true))return;
@@ -418,5 +418,5 @@ public final class Main extends Activity implements Pairing.Device {
     void fail(Exception e){moving.set(false);runOnUiThread(()->web.evaluateJavascript("failed("+JSONObject.quote(e.getMessage()==null?"Falha na transferência. Confira o código e a rede.":e.getMessage())+")",null));}
     @Override public void onBackPressed(){web.evaluateJavascript("goBack()",value->{if("false".equals(value))moveTaskToBack(true);});}
     @Override protected void onPause(){speech.stop();web.evaluateJavascript("checkpoint()",null);super.onPause();}
-    @Override protected void onDestroy(){speech.close();closeResources();web.destroy();super.onDestroy();}
+    @Override protected void onDestroy(){drive.close();speech.close();closeResources();web.destroy();super.onDestroy();}
 }

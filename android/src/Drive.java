@@ -1,10 +1,6 @@
 package local.nagi.immersao;
 
-import android.accounts.*;
-import android.app.Activity;
 import android.content.*;
-import android.net.Uri;
-import android.os.Bundle;
 import android.security.keystore.*;
 import android.util.Base64;
 import javax.crypto.*;
@@ -20,8 +16,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Native OAuth and a narrow authenticated transport. Tokens never enter the WebView. */
 final class Drive {
-    static final int PICK=516;
-    static final String SCOPE="oauth2:https://www.googleapis.com/auth/drive.appdata";
     static final String MS="https://login.microsoftonline.com/common/oauth2/v2.0/";
     static final String ALIAS="nagi-drive-v1";
     final Main app;
@@ -30,9 +24,12 @@ final class Drive {
     final ExecutorService worker=Executors.newSingleThreadExecutor();
     private String access="";
     private long expires;
-    private CompletableFuture<String> choice;
+    final GoogleDriveAuth google;
+    private final DriveSession session;
     Drive(Main owner){
         app=owner;assets=new DriveAssets(owner);prefs=app.getSharedPreferences("drive",0);
+        google=new GoogleDriveAuth(owner);
+        session=new DriveSession(google);
         if(!prefs.contains("device"))prefs.edit().putString("device",UUID.randomUUID().toString()).apply();
     }
     void request(int id,String json){
@@ -48,11 +45,12 @@ final class Drive {
                 reply="{\"error\":"+JSONObject.quote(message)+"}";
             }
             final String script="window.driveResult("+id+","+JSONObject.quote(reply)+")";
-            app.runOnUiThread(()->app.web.evaluateJavascript(script,null));
+            app.runOnUiThread(()->{if(!app.isDestroyed())app.web.evaluateJavascript(script,null);});
         });
     }
-    void chosen(int code,Intent data){
-        if(choice!=null)choice.complete(code==Activity.RESULT_OK&&data!=null?data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME):null);
+    void close(){
+        google.close();
+        worker.shutdownNow();
     }
     String provider(){return prefs.getString("provider","");}
     JSONObject status()throws Exception{
@@ -108,17 +106,7 @@ final class Drive {
         if(token.has("refresh_token")&&!prefs.edit().putString("refresh",protect(token.getString("refresh_token"),true)).commit())throw new IOException();
         access=next;expires=System.currentTimeMillis()+1000L*(token.optLong("expires_in",3600)-90);
     }
-    private String google(String name,boolean interactive)throws Exception{
-        AccountManager manager=AccountManager.get(app);
-        Account a=new Account(name,"com.google");
-        AccountManagerFuture<Bundle> result=interactive?manager.getAuthToken(a,SCOPE,null,app,null,null):
-            manager.getAuthToken(a,SCOPE,null,false,null,null);
-        String token=result.getResult(150,TimeUnit.SECONDS).getString(AccountManager.KEY_AUTHTOKEN);
-        if(token==null)throw new IOException("Nagi · Autorize o acesso à área da Nagi no Google Drive.");
-        return token;
-    }
     private String token()throws Exception{
-        if(provider().equals("google"))return google(prefs.getString("account",""),false);
         if(!provider().equals("microsoft"))throw new IOException();
         if(access.isEmpty()||expires<System.currentTimeMillis())
             authorize(oauth("token","grant_type","refresh_token","refresh_token",protect(prefs.getString("refresh",""),false)));
@@ -128,16 +116,16 @@ final class Drive {
         switch(op){
             case "clip":return AudioClip.create(app,p);
             case "status":return status();
+            case "begin":
+                if(provider().equals("google"))session.begin(prefs.getString("account",""),p.optBoolean("interactive"));
+                return status();
             case "login":{
                 if(!provider().isEmpty())throw new IOException();
                 if(p.getString("provider").equals("google")){
-                    choice=new CompletableFuture<>();
-                    app.runOnUiThread(()->app.startActivityForResult(AccountManager.newChooseAccountIntent(null,null,new String[]{"com.google"},null,null,null,null),PICK));
-                    String name=choice.get(180,TimeUnit.SECONDS);
-                    if(name==null)throw new IOException("Nagi · Login cancelado.");
-                    google(name,true);
-                    prefs.edit().putString("provider","google").putString("account",name).commit();
-                }else{
+                    String name=google.choose();
+                    session.begin(name,true);
+                    if(!prefs.edit().putString("provider","google").putString("account",name).commit())throw new IOException();
+                }else if(p.getString("provider").equals("microsoft")){
                     if(client()==null)throw new IOException("Nagi · O registro Microsoft ainda não está disponível nesta versão.");
                     JSONObject code=oauth("devicecode","scope","offline_access https://graph.microsoft.com/Files.ReadWrite.AppFolder");
                     final String user=code.getString("user_code");
@@ -156,10 +144,12 @@ final class Drive {
                     }
                     throw new IOException("Nagi · Código expirado. Entre novamente.");
                 }
+                else throw new IOException();
                 return status();
             }
             case "logout":
                 access="";
+                session.forget();
                 if(!prefs.edit().clear().putString("device",UUID.randomUUID().toString()).commit())throw new IOException();
                 app.persist("drive-cache","{}");
                 app.persist("drive-order","{}");
@@ -179,11 +169,19 @@ final class Drive {
         if(path.contains("..")||path.contains("\\")||!path.matches(g?"/(upload/)?drive/v3/files.*":"/v1.0/me/drive/.*")||
             !verb.matches("GET|PATCH|POST|PUT"))throw new IOException();
         String url=(g?"https://www.googleapis.com":"https://graph.microsoft.com")+path;
-        String bearer=token();
+        if(g)return session.send(prefs.getString("account",""),bearer->send(p,url,verb,true,bearer));
+        return send(p,url,verb,false,token());
+    }
+    private Object send(JSONObject p,String url,String verb,boolean g,String bearer)throws Exception{
         HttpsURLConnection c=connect(url);
         try{
             c.setRequestProperty("Authorization","Bearer "+bearer);
-            c.setRequestMethod(verb);
+            try{c.setRequestMethod(verb);}
+            catch(ProtocolException unsupported){
+                if(!g||!"PATCH".equals(verb))throw unsupported;
+                c.setRequestMethod("POST");
+                c.setRequestProperty("X-HTTP-Method-Override","PATCH");
+            }
             if(!verb.equals("GET")){
                 boolean blob=p.has("source");
                 byte[] data=blob?assets.source(p.getJSONObject("source")):p.getJSONObject("json").toString().getBytes(UTF_8);
@@ -193,9 +191,10 @@ final class Drive {
             }
             int status=c.getResponseCode();
             if(status==401){
-                if(g)AccountManager.get(app).invalidateAuthToken("com.google",bearer);
-                else access="";
+                if(g)throw new DriveSession.Unauthorized();
+                access="";
             }
+            if(g&&status==403)throw new IOException("Nagi · O Drive negou o acesso. Confira a permissão da Nagi e o espaço disponível na conta.");
             if(verb.equals("GET")&&status==302&&!g){
                 String target=c.getHeaderField("Location");
                 c.disconnect();c=connect(target);status=c.getResponseCode();

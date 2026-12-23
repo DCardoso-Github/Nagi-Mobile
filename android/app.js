@@ -5,7 +5,7 @@ import * as drive from './account.js'
 let launched=false, syncView='cloud'
 async function runDrive(op,index){
   return drive.run(op,index,{
-    db,get log(){return log},save:()=>store(false),notify,
+    db,get log(){return log},save:()=>store(false),notify,pending,
     refresh(){
       if(!locked&&$('#shade').hidden&&['home','sync','library','review'].includes(page)&&!$('#query')?.value)go(page)
       else pending()
@@ -117,7 +117,7 @@ function pending() {
     icon(Nagi.updateReady?.() ? 'download' : 'sync') +
     (Nagi.updateReady?.()
       ? 'Atualizar'
-      : drive.running() ? 'Sincronizando' : drive.account() ? 'Nuvem' : log.dirty
+      : drive.running() ? 'Sincronizando' : drive.needsAttention() ? 'Verificar' : drive.account() ? 'Nuvem' : log.dirty
         ? 'Envio pendente'
         : Nagi.connected?.()
           ? 'Nuvem'
@@ -192,7 +192,7 @@ async function boot() {
     db = await (await fetch('nagi.json', { cache: 'no-store' })).json()
     init()
     go('home')
-    if(!launched&&drive.account()){launched=true;void runDrive('drive-sync')}
+    if(!launched&&drive.account()){launched=true;void runDrive('drive-auto')}
   } catch (e) {
     $('#app').textContent = 'Não foi possível abrir a coleção. ' + e.message
   }
@@ -872,7 +872,7 @@ function identifyWorks(groups) {
   identifyGroups(groups,{sheet,commit(changes){
     if(!changes.length){
       go('library')
-      if(drive.account())void runDrive('drive-sync')
+      if(drive.account())void runDrive('drive-auto')
       return true
     }
     const previous=log.works
@@ -900,7 +900,7 @@ window.filesDone = (kind, data, message) => {
     if(Nagi.catalogue?.() && rows.length) {
       const ids=new Set(rows.map(w=>w.id))
       identifyWorks(groupImports(works.filter(w=>ids.has(w.id))))
-    } else if(drive.account())void runDrive('drive-sync')
+    } else if(drive.account())void runDrive('drive-auto')
   } else if (['subtitle', 'narration', 'cover'].includes(kind)) {
     for (const row of rows) (log.attach[row.work] ??= {})[kind] = row.path
     store(false)
@@ -2629,6 +2629,9 @@ document.addEventListener('click', (e) => {
       connect()
       break
   }
+})
+window.addEventListener('online',()=>{
+  if(!locked&&!drive.running()&&drive.account()==='google'&&page)void runDrive('drive-auto')
 })
 window.goBack = () => {
   if (locked) return true

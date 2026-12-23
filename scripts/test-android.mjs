@@ -178,6 +178,70 @@ try {
     await expect(p.locator('.net-work')).toHaveCount(1)
     await click('sync-cloud')
     await shot('sync')
+    if (width === 390 || width === 1024) {
+      // Exercise the packaged WebView code, including an older WebView without structuredClone.
+      await p.evaluate(() => {
+        window.structuredClone = undefined
+        Object.hasOwn = undefined
+        const status = {device:'20000000-0000-4000-a000-000000000001',provider:'',last:0}
+        let peers = [], first = true, mine
+        window.calls = []
+        window.Nagi.driveStatus = () => JSON.stringify(status)
+        window.Nagi.driveData = () => JSON.stringify({device:status.device,peers})
+        window.Nagi.drive = (id, payload) => {
+          const request = JSON.parse(payload)
+          const respond = reply => queueMicrotask(() => window.driveResult(id,JSON.stringify(reply)))
+          window.calls.push(request)
+          switch (request.op) {
+            case 'login':
+              if(first) {first=false;return respond({error:'Nagi · Autorização cancelada.'})}
+              status.provider = request.provider
+              return respond({value:status})
+            case 'begin':
+              if(!request.interactive)return respond({error:'Nagi · Toque em “Sincronizar agora” para autorizar o Google Drive novamente.'})
+              return respond({value:status})
+            case 'http':
+              if(request.method==='POST')return respond({value:{id:'drive-id'}})
+              if(request.method==='PATCH'){mine=request.json;return respond({value:{id:'drive-id'}})}
+              if(request.method==='GET'&&request.path.includes('spaces=appDataFolder'))
+                return respond({value:{files:mine?[{name:'nagi-'+status.device+'.json',id:'drive-id',size:100}]:[]}})
+              if(request.method==='GET'&&request.path.includes('alt=media'))return respond({value:mine})
+              break
+            case 'commit':
+              status.last=request.last
+              peers=request.peers
+              return respond({value:true})
+            case 'logout':
+              status.provider=''
+              peers=[]
+              return respond({value:status})
+          }
+          respond({error:'Operação inesperada '+request.op})
+        }
+      })
+      await click('drive-google')
+      await expect(p.locator('#drive-message')).toContainText('cancelada')
+      assert.equal(await p.evaluate(()=>window.calls.length),1)
+      await click('drive-google')
+      await expect(p.locator('#drive-message')).toContainText('progresso sincronizados')
+      await expect(p.locator('.sync-account')).toContainText('Última sincronização')
+      const writes=await p.evaluate(()=>window.calls.filter(c=>c.method==='POST'||c.method==='PATCH'))
+      assert.equal(writes.length,2)
+      assert.deepEqual(writes[0].json.parents,['appDataFolder'])
+      assert.equal(writes[1].json.reviews.length,1)
+      assert.equal(writes[1].provider,'google')
+      await p.evaluate(()=>window.dispatchEvent(new Event('online')))
+      await expect(p.locator('#drive-message')).toContainText('autorizar o Google Drive novamente')
+      await click('drive-sync')
+      await expect(p.locator('#drive-message')).toContainText('progresso sincronizados')
+      assert.deepEqual(await p.evaluate(()=>window.calls.filter(c=>c.op==='begin').map(c=>c.interactive)),[false,true])
+      assert.equal(await p.evaluate(()=>window.calls.filter(c=>c.op==='commit').length),2)
+      await expect(p.locator('#toast')).not.toContainText('autorizar o Google Drive novamente')
+      await shot('drive')
+      await click('drive-out')
+      await expect(p.locator('#drive-message')).toContainText('desconectada')
+      await p.evaluate(()=>{delete Nagi.drive;delete Nagi.driveStatus;delete Nagi.driveData})
+    }
     await click('sync-lan')
     await shot('rede')
     await p.locator('#net-query').fill('sem correspondência')

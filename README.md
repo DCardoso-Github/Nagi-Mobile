@@ -106,7 +106,9 @@ Escolha o tema claro, escuro ou automático. Ajuste o texto dos dicionários e p
 
 ### Estudo e biblioteca
 
-Toque no ícone de nuvem e conecte a mesma conta usada no computador. A Nagi sincroniza cartões, etiquetas, preferências de revisão, progresso e histórico ao abrir. Use **Sincronizar agora** para atualizar a coleção a qualquer momento.
+Em **Sincronização → Nuvem**, escolha **Google Drive** ou **OneDrive** e conecte a mesma conta usada no computador. No Android, a autorização do Google dá acesso apenas à pasta de dados da Nagi no Drive.
+
+A Nagi sincroniza cartões, etiquetas, preferências de revisão, progresso e histórico ao abrir. Acompanhe cada etapa em **Nuvem** ou toque em **Sincronizar agora** para atualizar a coleção a qualquer momento.
 
 | Conteúdo | Onde encontrar |
 | --- | --- |
