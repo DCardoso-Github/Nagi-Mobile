@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
+import android.provider.DocumentsContract;
 import java.io.*;
 import java.util.*;
 import java.util.zip.*;
@@ -26,6 +27,7 @@ final class Files {
         i.setType(code==EXPORT?"application/octet-stream":"*/*");
         if(code==EXPORT)i.putExtra(Intent.EXTRA_TITLE,"Nagi-"+System.currentTimeMillis()+".nagibak");
         if("library".equals(kind))i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
+        if("libraryFolder".equals(kind))i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         app.getSharedPreferences("picker",0).edit().putString("kind",kind).putString("work",work).apply();
         try { app.startActivityForResult(i,code); }
         catch(Exception e){ result("error",new JSONArray(),"O seletor de arquivos não está disponível."); }
@@ -77,6 +79,9 @@ final class Files {
                     for(int i=0;i<data.getClipData().getItemCount();i++)items.add(data.getClipData().getItemAt(i).getUri());
                 }else if(data.getData()!=null)items.add(data.getData());
                 if(items.isEmpty())throw new IOException();
+                if(kind.equals("library")||kind.equals("libraryFolder")){
+                    library(items,kind.equals("libraryFolder"),added);return;
+                }
                 if(kind.equals("dictionary")){
                     try(InputStream in=input(items.get(0))){
                         String label=app.lexicon.install(in);
@@ -96,6 +101,77 @@ final class Files {
             }
         }).start();
     }
+    private static String typeOf(String name){
+        return category(name.substring(name.lastIndexOf('.')+1).toLowerCase(Locale.ROOT));
+    }
+    private String parent(Uri uri){
+        if(!DocumentsContract.isDocumentUri(app,uri))return String.valueOf(uri.getAuthority());
+        String doc=DocumentsContract.getDocumentId(uri);
+        return uri.getAuthority()+"|"+doc.substring(0,doc.lastIndexOf('/')+1);
+    }
+    // Read the granted directory only. Never request access to the entire device.
+    private Map<Uri,String> directory(Uri tree)throws IOException {
+        String id=DocumentsContract.getTreeDocumentId(tree);
+        Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,id);
+        Map<Uri,String> files=new LinkedHashMap<>();
+        try(Cursor c=app.getContentResolver().query(children,new String[]{
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE},null,null,null)){
+            if(c==null)throw new IOException();
+            while(c.moveToNext()){
+                String label=c.getString(1);
+                if(label==null||DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(2)))continue;
+                String type=typeOf(label);
+                if(type.equals("Vídeo")||type.equals("Legenda"))
+                    files.put(DocumentsContract.buildDocumentUriUsingTree(tree,c.getString(0)),label);
+            }
+        }
+        return files;
+    }
+    private void library(ArrayList<Uri> items,boolean folder,JSONArray added)throws Exception {
+        Map<Uri,String> files=new LinkedHashMap<>();
+        String series="";
+        int failed=0,attached=0,missing=0;
+        if(folder){
+            Uri tree=items.get(0);
+            files=directory(tree);
+            try{series=name(DocumentsContract.buildDocumentUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree)));}
+            catch(Exception ignored){}
+        }else for(Uri uri:items)try{files.put(uri,name(uri));}catch(Exception e){failed++;}
+        Map<String,List<Uri>> subs=new HashMap<>();
+        for(Map.Entry<Uri,String> f:files.entrySet())if(typeOf(f.getValue()).equals("Legenda")){
+            subs.computeIfAbsent(folder?"":parent(f.getKey()),x->new ArrayList<>()).add(f.getKey());
+        }
+        for(Map.Entry<Uri,String> f:files.entrySet()){
+            Uri uri=f.getKey();
+            String label=f.getValue(),type=typeOf(label);
+            if(type.equals("Legenda"))continue;
+            JSONObject row;
+            try{
+                row=importOne(uri,"library","",series);
+                added.put(row);
+            }catch(Exception e){failed++;continue;}
+            if(!type.equals("Vídeo")&&!type.equals("Escuta"))continue;
+            try{
+                List<Uri> siblings=subs.get(folder?"":parent(uri));
+                if(siblings==null)continue;
+                List<String> names=new ArrayList<>();
+                for(Uri u:siblings)names.add(files.get(u));
+                int index=SubtitleMatch.best(label,names);
+                if(index>=0){
+                    JSONObject sub=importOne(siblings.get(index),"subtitle",row.getString("id"));
+                    row.put("subtitle",sub.getString("path"));
+                    attached++;
+                }else if(names.stream().anyMatch(n->SubtitleMatch.rank(label,n)>=0))missing++;
+            }catch(Exception e){missing++;}
+        }
+        if(added.length()==0)throw new IOException(folder?"Nenhum vídeo compatível na pasta.":"Selecione a mídia junto com a legenda e confira o espaço disponível.");
+        String message=added.length()==1?"1 obra adicionada.":added.length()+" obras adicionadas.";
+        if(attached>0)message+=" Legendas vinculadas · "+attached+".";
+        if(missing>0)message+=" Confira a legenda de "+missing+" arquivo(s).";
+        if(failed>0)message+=" Arquivos indisponíveis · "+failed+".";
+        result("library",added,message);
+    }
     InputStream input(Uri uri)throws IOException{
         if(uri==null||!"content".equals(uri.getScheme()))throw new IOException("Selecione um documento do aparelho.");
         InputStream in=app.getContentResolver().openInputStream(uri);
@@ -103,6 +179,9 @@ final class Files {
         return new BufferedInputStream(in,65536);
     }
     private JSONObject importOne(Uri uri,String kind,String work)throws Exception{
+        return importOne(uri,kind,work,"");
+    }
+    private JSONObject importOne(Uri uri,String kind,String work,String series)throws Exception{
         String label=name(uri);
         int dot=label.lastIndexOf('.');
         if(dot<1)throw new IOException();
@@ -111,6 +190,10 @@ final class Files {
            kind.equals("cover")&&!ext.matches("png|jpe?g|webp")||
            kind.equals("narration")&&!type.equals("Escuta"))throw new IOException();
         String title=label.substring(0,Math.min(dot,240));
+        if(kind.equals("library")&&type.equals("Vídeo")&&title.matches("(?iu)(?:第\\d+話|\\d{1,4}|(?:ep?|s\\d+e)\\d+)")){
+            String prefix=series.isEmpty()?"Vídeo":series;
+            title=prefix+" "+(title.matches("\\d+")?"第"+Integer.parseInt(title)+"話":title);
+        }
         SeriesTitle parsed=new SeriesTitle(title,type);
         if(kind.equals("library"))title=parsed.series+parsed.suffix;
         String id=UUID.randomUUID().toString(),path=Main.mediaName(current,title,ext);

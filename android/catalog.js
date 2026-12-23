@@ -37,6 +37,7 @@ export function identifyGroups(groups,{sheet,commit}){
   sheet(label,
     '<form class="filters" id="catalog-form"><input type="search" aria-label="Título no AniList" maxlength="120" required value="'+esc(split(first).title.slice(0,120))+'"><button type="submit" class="sub">Buscar</button></form>'+
     '<small>AniList · '+esc(first.kind)+(rows.length>1?' · '+rows.length+' partes compatíveis':'')+'</small>'+
+    (rows.length>1?'<details class="catalog-group"><summary>Conferir arquivos do lote</summary>'+rows.map(w=>'<div>'+esc(w.title)+(w.subtitle?' · Com legenda':'')+'</div>').join('')+'</details>':'')+
     '<div class="stack" id="catalog-items" aria-live="polite"></div>'+
     '<button id="catalog-confirm" class="primary" disabled>'+(rows.length>1?'Confirmar em '+rows.length+' partes':'Confirmar identificação')+'</button>'+
     '<button id="catalog-skip">Identificar depois</button>')

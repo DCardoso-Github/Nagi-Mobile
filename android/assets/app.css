@@ -475,6 +475,40 @@ video {
 .page {
   max-height: 74vh;
 }
+.lookup-spans {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-block: 2px;
+}
+.lookup-spans button {
+  flex: none;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  min-height: 42px;
+  padding: 6px 14px;
+}
+.lookup-spans button[aria-pressed=true] {
+  color: var(--purple);
+  background: var(--tint);
+  border-color: currentColor;
+}
+#lookup-context {
+  position: relative;
+  overflow-x: auto;
+  white-space: nowrap;
+  font-size: 17px;
+  padding-block: 5px;
+}
+#lookup-context mark {
+  background: var(--tint);
+  color: var(--purple);
+  padding: 2px 3px;
+  border-radius: 5px;
+  font-weight: 700;
+}
 .entries {
   display: grid;
   gap: 8px;
@@ -1779,3 +1813,10 @@ body[data-page='reading'] main .row {
 }
 .episode-stage .episode-skip[hidden] { display:none }
 #episode-status { font-variant-numeric:tabular-nums; line-height:1.6 }
+
+.episode-nav:not([hidden]) { display:flex; position:relative; gap:7px; overflow-x:auto; max-width:100%; padding:10px 2px; scroll-padding:8px; scrollbar-width:thin }
+.episode-nav button { flex:0 0 auto; display:grid; justify-items:start; gap:2px; font-size:13px; border:1px solid var(--line); padding:8px 12px; border-radius:12px; background:var(--paper); color:inherit }
+.episode-nav button small {font-size:11px; font-weight:500; font-variant-numeric:tabular-nums}
+.episode-nav button[aria-current="true"] { background:var(--tint); border-color:var(--purple); color:var(--purple) }
+.catalog-group { max-height:125px; overflow:auto; font-size:13px; padding:9px 12px; border-radius:12px; background:var(--tint); line-height:1.7 }
+.catalog-group summary {font-weight:650;color:var(--purple)}

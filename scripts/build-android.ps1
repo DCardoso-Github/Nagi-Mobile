@@ -70,7 +70,10 @@ try {
       throw 'A assinatura de distribuição difere da registrada para o Google Drive.'
     }
   }
-  (Get-FileHash -LiteralPath $target).Hash|Set-Content -Encoding ascii -LiteralPath "$target.sha256"
+  $hash = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    [BitConverter]::ToString($hash.ComputeHash([IO.File]::ReadAllBytes($target))).Replace('-', '') | Set-Content -Encoding ascii -LiteralPath "$target.sha256"
+  } finally { $hash.Dispose() }
   Get-Item -LiteralPath $target |Select-Object Name,Length
 }finally{
   Remove-Item -LiteralPath Env:NAGI_SIGN_PASS -ErrorAction SilentlyContinue

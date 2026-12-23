@@ -38,11 +38,23 @@ final class EpisodeChapters {
     }
     static JSONObject lookup(Main app, JSONObject data)throws Exception{
         if(!app.getSharedPreferences("picker",0).getBoolean("catalogue",true))throw new IOException();
-        int mal=data.getInt("mal"),ep=data.getInt("episode");
+        int mal=data.optInt("mal"),ep=data.getInt("episode");
+        if(mal==0 && data.optInt("anilist")>0){
+            HttpsURLConnection link=Drive.connect("https://graphql.anilist.co");
+            try{
+                link.setConnectTimeout(6000);link.setReadTimeout(10000);
+                link.setRequestMethod("POST");link.setDoOutput(true);link.setRequestProperty("Content-Type","application/json");
+                JSONObject query=new JSONObject().put("query","query($id:Int!){Media(id:$id,type:ANIME){idMal}}")
+                    .put("variables",new JSONObject().put("id",data.getInt("anilist")));
+                try(OutputStream out=link.getOutputStream()){out.write(query.toString().getBytes(UTF_8));}
+                mal=new JSONObject(new String(Drive.read(link.getInputStream(),65536),UTF_8))
+                    .getJSONObject("data").getJSONObject("Media").getInt("idMal");
+            }finally{link.disconnect();}
+        }
         double duration=data.getDouble("duration");
         if(mal<=0 || ep<=0 || !(duration>0 && duration<=86400))throw new IOException();
         HttpsURLConnection c=Drive.connect(String.format(Locale.US,
-            "https://api.aniskip.com/v2/skip-times/%d/%d?types=op&types=ed&episodeLength=%.3f",mal,ep,duration));
+            "https://api.aniskip.com/v2/skip-times/%d/%d?types=op&types=ed&types=recap&episodeLength=%.3f",mal,ep,duration));
         try{
             c.setConnectTimeout(6000);
             c.setReadTimeout(10000);

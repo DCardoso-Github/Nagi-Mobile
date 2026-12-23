@@ -99,6 +99,7 @@ try {
         dictionaries: () => JSON.stringify([{ title: 'Teste', count: 1 }]),
         search: (q) =>
           JSON.stringify(
+            q.startsWith('将来の夢') ? ['将来の夢','将来','将'].map(term=>({term,target:term,source:'Teste',reading:'しょう',definition:term+'の説明'})) :
             q.startsWith('海')
               ? [{ term: '海', reading: 'うみ', definition: 'mar', source: 'Teste', target: '海' }]
               : [],
@@ -127,6 +128,10 @@ try {
     await p.fill('#q', '朝')
     await click('find')
     await expect(p.locator('#entries')).toContainText('manhã')
+    await p.fill('#q','将来の夢は')
+    await click('find')
+    await p.getByRole('button',{name:'将来',exact:true}).tap()
+    await expect(p.locator('#entries')).toContainText('将来の説明')
     await p.locator('#settings').tap()
     await click('pref')
     await p.locator('#pref-theme').selectOption('Escuro')
@@ -454,7 +459,7 @@ try {
         const data=JSON.parse(json)
         window.chapterQueries.push(data)
         const value=data.op==='episodeChapters'
-          ? {duration:1440,chapters:[{start_time:3,end_time:93,tags:{title:'OP'}}]}
+          ? {duration:1440,chapters:[{start_time:3,end_time:93,tags:{title:'OP'}},{start_time:93,end_time:162,tags:{title:'Part A'}},{start_time:165,end_time:193,tags:{title:'Recap'}}]}
           : {results:[{skipType:'ed',interval:{startTime:1300,endTime:1390},episodeLength:1440}]}
         queueMicrotask(()=>window.driveResult(id,JSON.stringify({value})))
       }
@@ -495,6 +500,12 @@ try {
     await skip.tap()
     assert.equal(await p.locator('#player').evaluate(v=>v.currentTime),93)
     await expect(skip).toBeHidden()
+    await p.locator('.episode-nav button').filter({hasText:'Parte A'}).tap()
+    assert.equal(await p.locator('#player').evaluate(v=>v.currentTime),93)
+    await setTime(170)
+    await expect(skip).toHaveText('Pular recapitulação')
+    await skip.tap()
+    assert.equal(await p.locator('#player').evaluate(v=>v.currentTime),193)
     await setTime(1325)
     await expect(skip).toHaveText('Pular encerramento')
     await skip.tap()

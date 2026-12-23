@@ -68,6 +68,7 @@ function chapterJob(w) {
   const mal = identity?.state==='manual' ? result?.mal : catalog?.mal ?? result?.mal
   const episode = decode(identity?.local)?.episode ?? w.title?.match(/第(\d+)話/u)?.[1] ?? w.part
   return {id:w.id, src:asset(w.path), file:w.path, online:Nagi.catalogue?.() !== false,
+    anilist:Number((result?.alias||result?.key||catalog?.alias||catalog?.key||'').match(/^anilist:(\d+)$/)?.[1])||0,
     mal:Number(mal)||0, episode:Number(episode)||0}
 }
 const openShelf = () => shelf.filter((w) => !log.trash[w.id])
@@ -210,7 +211,7 @@ function init() {
       log.marks[w.id]=w.marks.map(({pos,label})=>({position:pos,label}))
       log.markedAt[w.id]=w.marksAt
     }
-    return {...file,...attachments,...w,path:file?.path||'',remote:!file}
+    return {...file,...attachments,...w,path:file?.path||'',subtitle:asset(attachments.subtitle)||asset(file?.subtitle),remote:!file}
   })
   works = openShelf().sort(byRecent)
   importedIdentities=new Map((db.identifications || []).map(row=>[row.work,row]))
@@ -805,6 +806,7 @@ function library() {
           '</div><div class="grid" id="shelf"></div>'
         : '<div class="box stack"><h2>Monte sua biblioteca</h2><p class="hint">Escolha um ou mais arquivos no aparelho. Você pode associar uma capa, legenda ou narração depois.</p>' +
           tile('import', 'folder', 'Selecionar arquivos', 'EPUB, CBZ, PDF, vídeo e áudio', 'library') +
+          tile('import','folder','Importar pasta de vídeos','Episódios e legendas da mesma pasta','libraryFolder') +
           '</div>'),
   )
   if (!works.length) return
@@ -870,7 +872,7 @@ function activitySummary(w) {
 }
 function chapterStatus(w) {
   const report=chapterIndex.read(chapterJob(w))
-  const labels=report?.marks.map(m=>chapterName(m.type)+' · '+fmt(m.start)+' – '+fmt(m.end)) || []
+  const labels=report?.sections?.map(m=>m.label+' · '+fmt(m.start)+' – '+fmt(m.end)) || []
   if(report?.issue)labels.push(report.issue==='file'?'Arquivo indisponível':'AniSkip indisponível')
   return labels.join(' • ') || (report?'Nenhuma marcação compatível':'Identificar capítulos do vídeo')
 }
@@ -882,7 +884,7 @@ function chapterPanel(i) {
   const info = !job.online ? 'A consulta online está desativada. Serão usados os capítulos do arquivo.'
     : !job.mal || !job.episode ? 'Para consultar o AniSkip, identifique a série e confira o número do episódio.'
     : 'O Nagi lê os capítulos do vídeo e consulta o AniSkip pelo ID da série, número do episódio e duração.'
-  sheet('Abertura e encerramento','<strong lang="ja">'+esc(w.title)+'</strong>'+
+  sheet('Capítulos do episódio','<strong lang="ja">'+esc(w.title)+'</strong>'+
       '<div id="episode-status" role="status">'+esc(chapterStatus(w))+'</div>'+
       '<p class="hint">'+info+'</p>'+
       '<button type="button" id="scan-one" class="primary">'+icon('refresh')+'Analisar episódio</button>'+
@@ -926,7 +928,7 @@ function manageWork(i) {
       btn('save-work', 'Salvar alterações', 'primary', i) +
       '<div class="list">' +
       tile('identify-work','search', w.details?.identity?.result?'Atualizar metadados':'Identificar obra', 'Pesquisar no AniList e escolher a capa',i) +
-      (localVideo(w)?tile('chapters','Vídeo','Abertura e encerramento',chapterStatus(w),i):'') +
+      (localVideo(w)?tile('chapters','Vídeo','Capítulos do episódio',chapterStatus(w),i):'') +
       tile('cover', 'library', w.cover ? 'Trocar capa' : 'Adicionar capa', 'JPG, PNG ou WebP', i) +
       (['Vídeo', 'Escuta', 'Novel'].includes(w.kind)
         ? tile('subtitle', 'text', w.subtitle ? 'Trocar legenda' : 'Vincular legenda', 'SRT, VTT ou ASS', i)
@@ -965,7 +967,7 @@ window.filesDone = (kind, data, message) => {
   if(kind==='reference')return fileReference(rows[0],rows[1],message)
   if (kind === 'library') {
     for (const row of rows) {
-      const w = { ...row, position: 0, progress: '', status: 'Em andamento', cover: '', subtitle: '' }
+      const w = { ...row, position: 0, progress: '', status: 'Em andamento', cover: '', subtitle: asset(row.subtitle) }
       log.library.push(w)
       log.works.push(workRecord(w))
     }
@@ -1490,25 +1492,48 @@ function lookup(q) {
   const found = JSON.parse(Nagi.search(q, JSON.stringify(log.hiddenDictionaries)))
   const starter = syllabus
     .filter((r) => q.startsWith(r.term) || q === r.reading)
-    .sort((a, b) => b.term.length - a.term.length)
-  const best = Math.max(found[0]?.target?.length || 0, starter[0]?.term?.length || 0)
-  return [
-    ...found.filter((r) => !r.target || r.target.length === best),
-    ...starter.filter((r) => r.term.length === best),
-  ]
+    .map((r) => ({ ...r, target: q === r.reading ? q : r.term }))
+  return [...found, ...starter].sort((a,b) => (b.target || b.term).length - (a.target || a.term).length)
 }
 function search() {
   const q = $('#q').value.trim()
+  const list = $('#entries')
+  list.parentElement.querySelector('.lookup-spans')?.remove()
   if (!q) {
-    $('#entries').innerHTML = ''
+    list.replaceChildren()
+    entryList = []
     return
   }
   entryList = lookup(q)
   if (!entryList.length) entryList = cards.filter((c) => c.term === q || c.reading === q).slice(0, 10)
-  $('#entries').innerHTML =
-    entryList
-      .map(
-        (r, i) =>
+  const sections = new Map()
+  entryList.forEach((r,i) => {
+    const surface = r.target || r.term
+    if (!sections.has(surface)) sections.set(surface, [])
+    sections.get(surface).push(i)
+  })
+  const spans = [...sections.keys()]
+  const controls = document.createElement('div')
+  if (spans.length > 1) {
+    controls.className = 'lookup-spans'
+    controls.setAttribute('role','group')
+    controls.setAttribute('aria-label','Trecho da consulta')
+    spans.forEach((surface, index) => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.lang = 'ja'
+      button.textContent = surface
+      button.onclick = () => show(index, true)
+      controls.append(button)
+    })
+    list.before(controls)
+  }
+  function show(index, choose) {
+    const indices = sections.get(spans[index]) || []
+    Array.from(controls.children).forEach((b,i) => b.setAttribute('aria-pressed', String(i === index)))
+    list.innerHTML = indices.map((i) => {
+        const r = entryList[i]
+        return (
           '<div class="result">' +
           btn(
             'use',
@@ -1524,15 +1549,18 @@ function search() {
             i,
           ) +
           (Nagi.hasVoice?.() || log.prefs.tts ? btn('pronounce', icon('sound') + ' Ouvir', 'sub', i) : '') +
-          '</div>',
-      )
+          '</div>')
+      })
       .join('') ||
     '<small>' +
       (Nagi.hasDictionary()
         ? 'Nenhum resultado.'
         : 'Instale um dicionário ou preencha o cartão manualmente.') +
       '</small>'
-  if (entryList.length && !editId) useEntry(0)
+    list.scrollTop = 0
+    if (indices.length && choose) useEntry(indices[0])
+  }
+  show(0, !editId)
 }
 function useEntry(i) {
   if (!$('#term')) return
@@ -1541,7 +1569,15 @@ function useEntry(i) {
   $('#term').value = r.term
   $('#reading').value = r.reading || r.term
   fillDefinition(r.definition)
-  $('#target').value = $('#sentence').value.includes(r.target) ? r.target : r.term
+  const sentence = $('#sentence')
+  const target = r.target && sentence.value.includes(r.target) ? r.target : r.term
+  $('#target').value = target
+  const preview = $('#lookup-context')
+  if (preview) {
+    preview.innerHTML = highlight(sentence.value, target, Number(sentence.dataset.offset16))
+    const mark = preview.querySelector('mark')
+    if (mark) preview.scrollLeft = mark.offsetLeft - (preview.clientWidth - mark.offsetWidth) / 2
+  }
 }
 function closeDialog() {
   cancelTiming()
@@ -1656,7 +1692,7 @@ function repairOptions(edit, samples) {
   }
   initial()
 }
-function dialog(query = '', only = false, edit, lesson) {
+function dialog(query = '', only = false, edit, lesson, scanAt) {
   editId = edit?.id
   stopAudio()
   const sample = edit && examples.find((e) => e.card === edit.id)
@@ -1691,6 +1727,7 @@ function dialog(query = '', only = false, edit, lesson) {
     esc(query) +
     '" lang="ja"></label>' +
     btn('find', 'Consultar', 'sub') +
+    (scanAt != null ? '<div id="lookup-context" class="jp" lang="ja"></div>' : '') +
     '<div id="entries" class="entries"></div>' +
     (only
       ? ''
@@ -1727,6 +1764,7 @@ function dialog(query = '', only = false, edit, lesson) {
     if (e.key === 'Enter') search()
   }
   $('#popup').scrollTop = 0
+  if (scanAt != null) $('#sentence').dataset.offset16 = String(scanAt)
   if ($('#crop')) setupCrop()
   if (!only) fillDefinition('')
   if (query) search()
@@ -1819,6 +1857,8 @@ async function persistCard() {
     kind = value('card-kind'),
     sentence = value('sentence') || term,
     target = value('sentence') ? value('target') || term : term
+  const scanAt = Number($('#sentence').dataset.offset16)
+  const offset16 = scanAt >= 0 && sentence.startsWith(target,scanAt) ? scanAt : sentence.indexOf(target)
   if (!term || !definition || !sentence.includes(target))
     return notify('Confira a palavra, a definição e o destaque na frase.')
   const w = reader?.w || mobileSource,
@@ -1845,9 +1885,8 @@ async function persistCard() {
     const local = log.cards.find((x) => x.id === c.id)
     if (local) Object.assign(local, updates)
     if (e) {
-      const {offset16,voice}=$('#sentence').dataset
-      const pos=Number(offset16)
-      const props = { sentence, target, offset16: pos>=0&&sentence.startsWith(target,pos)?pos:sentence.indexOf(target) }
+      const {voice}=$('#sentence').dataset
+      const props = { sentence, target, offset16 }
       if(asset(voice))Object.assign(props,{voice,synth:0})
       log.sampleEdits[e.id] = {...log.sampleEdits[e.id],...props}
       const original = log.examples.find((x) => x.id === e.id)
@@ -1860,7 +1899,7 @@ async function persistCard() {
         work: w.id,
         sentence,
         target,
-        offset16: sentence.indexOf(target),
+        offset16,
         pos: 0,
         image: '',
         voice: '',
@@ -1942,7 +1981,7 @@ async function persistCard() {
     work: w.id,
     sentence,
     target,
-    offset16: sentence.indexOf(target),
+    offset16,
     pos,
     image,
     voice,
@@ -2274,10 +2313,39 @@ async function read(w) {
         skip.type='button'
         skip.hidden=true
         stage.append(skip)
-        let marks=chapterIndex.read(job)?.marks || []
-        const current=()=>activeChapter(marks,player.currentTime)
+        let report=chapterIndex.read(job)
+        const nav=document.createElement('div')
+        nav.className='episode-nav'
+        stage.after(nav)
+        const seekSection=sec=>{r.cue=null;player.currentTime=sec;update()}
+        const renderChapters=()=>{
+          const sections=report?.sections||[]
+          nav.hidden=!sections.length
+          nav.replaceChildren()
+          if(!sections.length)return
+          for(const part of sections){
+            const button=document.createElement('button')
+            button.type='button'
+            button.textContent=part.label
+            const times=document.createElement('small')
+            times.textContent=fmt(part.start)+' – '+fmt(part.end)+(part.source==='estimate'?' · estimativa':'')
+            button.append(times)
+            button.dataset.kind=part.type
+            button.onclick=()=>seekSection(part.start)
+            nav.append(button)
+          }
+        }
+        renderChapters()
+        const current=()=>activeChapter(report?.marks||[],player.currentTime)
         const update=()=>{
           const mark=current()
+          const active=report?.sections?.findIndex(p=>p.start<=player.currentTime && player.currentTime<p.end)??-1
+          if(nav.dataset.active!==String(active)){
+            nav.dataset.active=String(active)
+            Array.from(nav.children).forEach((b,i)=>b.setAttribute('aria-current',String(i===active)))
+            const target=nav.children[active]
+            if(target)nav.scrollLeft=target.offsetLeft-12
+          }
           skip.hidden=!mark
           if(mark && skip.dataset.type!==mark.type){
             skip.dataset.type=mark.type
@@ -2285,9 +2353,15 @@ async function read(w) {
           }
         }
         r.stopChapters=chapterIndex.subscribe(()=>{
-          marks=chapterIndex.read(job)?.marks || []
+          const latest=chapterIndex.read(job)
+          if(latest===report || (latest && JSON.stringify(latest)===JSON.stringify(report)))return
+          report=latest
+          delete nav.dataset.active
+          renderChapters()
           update()
         })
+        if(!report)void chapterIndex.analyze(job)
+        update()
         player.addEventListener('timeupdate',update)
         player.addEventListener('seeked',update)
         skip.onclick=()=>{
@@ -2473,10 +2547,10 @@ function turn(n) {
   r.touch = Date.now()
   window.scrollTo(0, 0)
 }
-function mine(q) {
+function mine(q, scanAt) {
   $('#player')?.pause()
   $('audio')?.pause()
-  dialog(q || String(getSelection()).trim())
+  dialog(q || String(getSelection()).trim(), false, undefined, undefined, scanAt)
 }
 function openOptions(i, deck) {
   selectedDeck = deck
@@ -2545,8 +2619,9 @@ function action(a, key, i) {
           'Adicionar obra',
           '<div class="list">' +
             tile('import', 'folder', 'Escolher arquivos', 'Vídeos, livros, mangás e áudio', 'library') +
+            tile('import','folder','Importar pasta de vídeos','Episódios e legendas da mesma pasta','libraryFolder') +
             tile('file', 'download', 'Importar pacote .nagi', 'Coleção do Desktop') +
-            '</div><label class="auto"><input id="catalogue" type="checkbox" '+(Nagi.catalogue?.()===false?'':'checked')+'>Buscar título japonês no AniList</label><p class="hint">A consulta envia apenas o nome da série. Escolha uma capa e confirme para aplicar a ficha às partes compatíveis do lote.</p><p class="hint">Selecione vários arquivos para importar em lote. Para anexar uma legenda ou narração, abra o menu da obra na biblioteca.</p>',
+            '</div><label class="auto"><input id="catalogue" type="checkbox" '+(Nagi.catalogue?.()===false?'':'checked')+'>Buscar título japonês no AniList</label><p class="hint">A consulta envia apenas o nome da série. Escolha uma capa e confirme para aplicar a ficha às partes compatíveis do lote.</p><p class="hint">Escolha uma pasta de vídeos ou selecione os episódios junto com suas legendas. O Nagi combina os nomes e prioriza as faixas em japonês.</p>',
         ) || true
       )
     case 'import':
@@ -2762,9 +2837,19 @@ document.addEventListener('click', (e) => {
       before.setEnd(range.startContainer, range.startOffset)
       const fragment = before.cloneContents()
       fragment.querySelectorAll('rt').forEach((n) => n.remove())
-      const pos = fragment.textContent.trimStart().length
-      const target = reader.text.slice(pos, pos + 24)
-      if (!getSelection().toString() && target) mine(target)
+      let pos = fragment.textContent.trimStart().length
+      // A caret after the midpoint of a glyph belongs to its trailing edge.
+      // Resolve the glyph itself, including vertical lines and surrogate pairs.
+      if (range.startContainer.nodeType === Node.TEXT_NODE && range.startOffset > 0) {
+        const prev = Array.from(range.startContainer.data.slice(0, range.startOffset)).pop()
+        const glyph = range.cloneRange()
+        glyph.setStart(range.startContainer,range.startOffset - prev.length)
+        const rect = glyph.getBoundingClientRect()
+        if (rect.left <= e.clientX && e.clientX < rect.right && rect.top <= e.clientY && e.clientY < rect.bottom)
+          pos = Math.max(0, pos - prev.length)
+      }
+      const target = Array.from(reader.text.slice(pos,pos+48)).slice(0,24).join('')
+      if (!getSelection().toString() && target) mine(target,pos)
     }
     return
   }

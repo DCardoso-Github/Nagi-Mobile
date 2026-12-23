@@ -187,13 +187,31 @@ String levels(){
         }
         return sorted(rows,order(),"").toString();
     }
-    static void find(SQLiteDatabase db,JSONArray rows,String q,Set<String> hidden)throws Exception{
+    private Inflection inflection;
+
+    // Use both SQLite indexes in batches. A joined reading and spelling
+    // match still contributes only one sense per source row.
+    private static void find(SQLiteDatabase db, Map<String,JSONArray> groups,
+                             Map<String,String> keys, Set<String> hidden)throws Exception{
         if(db==null)return;
-        try(Cursor c=db.rawQuery("SELECT term,reading,definition,dict,score FROM terms WHERE term=? OR reading=?",new String[]{q,q})){
-            while(c.moveToNext()){
-                if(hidden.contains(c.getString(3)))continue;
-                rows.put(new JSONObject().put("term",c.getString(0)).put("reading",c.getString(1))
-                    .put("definition",c.getString(2)).put("source",c.getString(3)).put("target",q).put("score",c.getInt(4)));
+        List<String> words=new ArrayList<>(keys.keySet());
+        Set<Long> seen=new HashSet<>();
+        for(int i=0;i<words.size();i+=300){
+            String[] args=words.subList(i,Math.min(i+300,words.size())).toArray(new String[0]);
+            StringJoiner slots=new StringJoiner(",");
+            for(int j=1;j<=args.length;j++)slots.add("?"+j);
+            String sql="SELECT term,reading,definition,dict,score,rowid FROM terms WHERE term IN ("+slots+") OR reading IN ("+slots+")";
+            try(Cursor c=db.rawQuery(sql,args)){
+                while(c.moveToNext()){
+                    if(hidden.contains(c.getString(3))||!seen.add(c.getLong(5)))continue;
+                    String term=c.getString(0),reading=c.getString(1);
+                    String target=keys.get(term),kana=keys.get(reading);
+                    if(target==null||(kana!=null&&kana.length()>target.length()))target=kana;
+                    if(target==null)continue;
+                    groups.computeIfAbsent(target,k->new JSONArray()).put(new JSONObject()
+                        .put("term",term).put("reading",reading).put("definition",c.getString(2))
+                        .put("source",c.getString(3)).put("target",target).put("score",c.getInt(4)));
+                }
             }
         }
     }
@@ -204,13 +222,24 @@ String levels(){
             JSONArray disabled=new JSONArray(exclusions);
             Set<String> hidden=new HashSet<>();
             for(int i=0;i<disabled.length();i++)hidden.add(disabled.getString(i));
-            String part=query.substring(0,query.offsetByCodePoints(0,Math.min(24,query.codePointCount(0,query.length()))));
-            while(!part.isEmpty()){
-                JSONArray found=new JSONArray();
-                find(personal,found,part,hidden);find(app.dict,found,part,hidden);
-                if(found.length()>0)return sorted(found,order(),part).toString();
-                part=part.substring(0,part.offsetByCodePoints(part.length(),-1));
+            if(inflection==null)inflection=new Inflection(app.getAssets().open("japanese.rules"));
+            Map<String,String> keys=inflection.scan(query);
+            Map<String,JSONArray> groups=new LinkedHashMap<>();
+            find(personal,groups,keys,hidden);
+            find(app.dict,groups,keys,hidden);
+            List<String> priority=order();
+            JSONArray results=new JSONArray();
+            for(String surface:new LinkedHashSet<>(keys.values())){
+                JSONArray rows=groups.get(surface);
+                if(rows==null)continue;
+                boolean shortKana=results.length()>0&&surface.length()==1&&surface.charAt(0)>='ぁ'&&surface.charAt(0)<='ヿ';
+                JSONArray ranked=sorted(rows,priority,surface);
+                for(int i=0;i<ranked.length();i++){
+                    JSONObject item=ranked.getJSONObject(i);
+                    if(!shortKana||surface.equals(item.optString("term")))results.put(item);
+                }
             }
+            return results.toString();
         }catch(Exception ignored){}
         return "[]";
     }
