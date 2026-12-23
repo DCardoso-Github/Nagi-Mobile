@@ -46,10 +46,33 @@ final class DriveAssets {
             out.seek(offset);out.write(data);out.setLength(offset+data.length);
         }
     }
+    private static String stamp(File file){
+        return file.length()+":"+file.lastModified();
+    }
+    private JSONArray sources(JSONObject p)throws Exception{
+        JSONArray resources=new JSONArray(), media=p.getJSONArray("media");
+        for(int i=0;i<media.length();i++){
+            JSONObject item=media.getJSONObject(i);
+            String path=item.getString("local");
+            if(!item.getString("slot").matches("word|image|voice")||!path.matches(Main.MEDIA))continue;
+            File file=new File(app.current,path);
+            if(file.isFile()&&file.length()>0)resources.put(item.put("stamp",stamp(file)));
+        }
+        JSONArray dictionaries=new JSONArray(app.lexicon.list());
+        for(int i=0;i<dictionaries.length();i++){
+            JSONObject d=dictionaries.getJSONObject(i);
+            resources.put(d.put("slot","dictionary").put("kind","Dicionário").put("id",d.getString("title")));
+        }
+        File voice=new File(app.current,"pronunciation.sqlite");
+        if(voice.isFile()&&voice.length()>0)resources.put(new JSONObject().put("slot","bank").put("kind","Áudio")
+            .put("id","pronunciation").put("title","Banco de pronúncias").put("stamp",stamp(voice)));
+        return resources;
+    }
     Object run(String op,JSONObject p)throws Exception{
         String id=p.optString("key","");
         if((op.equals("prepare")||op.equals("digest"))&&!id.matches("(voice|word|image|dictionary|bank):.+"))throw new IOException();
         switch(op){
+            case "sources":return sources(p);
             case "prepare":{
                 if(id.startsWith("dictionary:"))current=exportDictionary(id.substring(11));
                 else if(id.equals("bank:pronunciation"))current=new File(app.current,"pronunciation.sqlite");
@@ -60,7 +83,7 @@ final class DriveAssets {
                 }
                 if(!current.isFile())throw new IOException();
                 key=id;
-                return new JSONObject().put("size",current.length()).put("ext",id.startsWith("bank:")?"db":current.getName().substring(current.getName().lastIndexOf('.')+1));
+                return new JSONObject().put("size",current.length()).put("ext",id.startsWith("bank:")?"db":current.getName().substring(current.getName().lastIndexOf('.')+1).toLowerCase(Locale.ROOT));
             }
             case "release":current=null;exported().delete();return true;
             case "digest":return new JSONObject().put("sha",sha(source(p)));
@@ -91,7 +114,7 @@ final class DriveAssets {
             }
             return true;
         }
-        if(!ext.matches("jpg|jpeg|png|webp|webm|mp3|ogg|opus|oga|m4a|flac|aac|wav|gif|avif"))throw new IOException();
+        if(!ext.matches("jpg|jpeg|png|webp|webm|mp3|ogg|opus|oga|m4b|m4a|flac|aac|wav|gif|avif"))throw new IOException();
         String path=Main.mediaName(app.current,item.getString("title")+"_"+item.getString("kind"),ext);File dest=new File(app.current,path);
         dest.getParentFile().mkdirs();
         if(!file.renameTo(dest))throw new IOException();
@@ -100,22 +123,35 @@ final class DriveAssets {
     private File exportDictionary(String name)throws Exception{
         for(String path:new String[]{"personal.sqlite","dictionary.sqlite"}){
             File src=new File(app.current,path);if(!src.isFile())continue;
-            try(SQLiteDatabase db=Main.resource(src);
-                Cursor c=db.rawQuery("SELECT term,reading,definition,score FROM terms WHERE dict=?",new String[]{name})){
-                if(!c.moveToFirst())continue;
-                try(BufferedWriter out=new BufferedWriter(new OutputStreamWriter(new GZIPOutputStream(new FileOutputStream(exported())),UTF_8))){
-                    out.write(new JSONArray().put(new JSONObject().put("title",name).put("entries",c.getCount()).put("enabled",1)).toString()+"\n");
+            try(SQLiteDatabase db=Main.resource(src)){
+                boolean hasMeta=Lexicon.hasTable(db,"meta");
+                String[] bind={name};
+                long terms=android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM terms WHERE dict=?",bind);
+                long meta=hasMeta?android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM meta WHERE dict=?",bind):0;
+                if(terms+meta==0)continue;
+                try(BufferedWriter out=new BufferedWriter(new OutputStreamWriter(new GZIPOutputStream(new FileOutputStream(exported()),65536),UTF_8))){
+                    out.write(new JSONArray().put(new JSONObject().put("title",name).put("entries",terms+meta).put("enabled",1)).toString()+"\n");
                     int n=0;
-                    do{
-                        out.write(new JSONArray().put("term").put(name).put(c.getString(0)).put(c.getString(1)).put(c.getString(2))
-                            .put("android-"+UUID.randomUUID()).put(c.getLong(3)).put("term").toString()+"\n");n++;
-                    }while(c.moveToNext());
-                    out.write("[\"end\","+n+"]\n");
+                    // Both Yomitan imports and desktop .nagi bundles have the same five term columns.
+                    try(Cursor c=db.rawQuery("SELECT term,reading,definition,score FROM terms WHERE dict=?",bind)){
+                        String prefix="android-"+sha(name.getBytes(UTF_8))+"-";
+                        while(c.moveToNext()){
+                            out.write(new JSONArray().put("term").put(name).put(c.getString(0)).put(c.getString(1)).put(c.getString(2))
+                                .put(prefix+n).put(c.getLong(3)).put("term").toString()+"\n");n++;
+                        }
+                    }
+                    if(hasMeta)try(Cursor c=db.rawQuery("SELECT term,reading,kind,info FROM meta WHERE dict=?",bind)){
+                        while(c.moveToNext()){
+                            out.write(new JSONArray().put("meta").put(name).put(c.getString(0)).put(c.getString(1))
+                                .put(c.getString(2)).put(c.getString(3)).toString()+"\n");n++;
+                        }
+                    }
+                    out.write(new JSONArray().put("end").put(n).toString()+"\n");
                 }
                 return exported();
             }
         }
-        throw new IOException("Nagi · Este pacote não contém verbetes exportáveis.");
+        throw new IOException("Nagi · Este pacote não contém entradas exportáveis.");
     }
     private void installDictionary(File file,String title)throws Exception{
         app.current.mkdirs();
@@ -129,7 +165,9 @@ final class DriveAssets {
                 db.execSQL("CREATE INDEX IF NOT EXISTS kana ON terms(reading)");
                 db.execSQL("CREATE INDEX IF NOT EXISTS origin ON terms(dict)");
                 db.execSQL("CREATE TABLE IF NOT EXISTS meta(term TEXT,reading TEXT,kind TEXT,dict TEXT,info TEXT)");
-                try(Cursor check=db.rawQuery("SELECT 1 FROM terms WHERE dict=? LIMIT 1",new String[]{title})){
+                db.execSQL("CREATE INDEX IF NOT EXISTS metadata_origin ON meta(dict)");
+                Lexicon.ensureInventory(db);
+                try(Cursor check=db.rawQuery("SELECT 1 FROM cloud_packages WHERE title=? LIMIT 1",new String[]{title})){
                     if(check.moveToFirst())throw new IOException("Nagi · Dicionário já instalado.");
                 }
                 int count=0,added=0;
@@ -153,6 +191,7 @@ final class DriveAssets {
                         stmt.executeInsert();added++;
                     }
                 }
+                Lexicon.remember(db,title,added);
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
         }

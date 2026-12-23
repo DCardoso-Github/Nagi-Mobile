@@ -112,7 +112,7 @@ A Nagi sincroniza cartões, etiquetas, preferências de revisão, progresso e hi
 
 | Conteúdo | Onde encontrar |
 | --- | --- |
-| Dicionários, pronúncias e mídias dos cartões | Em **Nuvem**, escolha os arquivos que deseja enviar ou baixar. |
+| Dicionários, pronúncias e mídias dos cartões | Envio e download automáticos, com a ordem e o estado de ativação de cada dicionário. |
 | Livros, mangás, vídeos e audiolivros | Em **Rede local**, conecte o Android ao computador com o código gerado em **Configurações → Nuvem → Transferir obras**. |
 | Histórico de imersão | Abra a obra na biblioteca para consultar as sessões e a última posição, mesmo sem o arquivo no aparelho. |
 | Backup local | Em **Ferramentas**, salve uma cópia `.nagibak` com os dados e arquivos locais. Use **Restaurar backup** para recuperá-la. |

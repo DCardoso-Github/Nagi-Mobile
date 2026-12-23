@@ -184,7 +184,7 @@ try {
         window.structuredClone = undefined
         Object.hasOwn = undefined
         const status = {device:'20000000-0000-4000-a000-000000000001',provider:'',last:0}
-        let peers = [], first = true, mine
+        let peers = [], first = true, mine, uploaded=false
         window.calls = []
         window.Nagi.driveStatus = () => JSON.stringify(status)
         window.Nagi.driveData = () => JSON.stringify({device:status.device,peers})
@@ -200,15 +200,20 @@ try {
             case 'begin':
               if(!request.interactive)return respond({error:'Nagi · Toque em “Sincronizar agora” para autorizar o Google Drive novamente.'})
               return respond({value:status})
+            case 'sources':return respond({value:[{slot:'dictionary',id:'Teste',title:'Teste',kind:'Dicionário',stamp:'1:1'}]})
+            case 'prepare':return respond({value:{size:42,ext:'gz'}})
+            case 'digest':return respond({value:{sha:'b'.repeat(64)}})
+            case 'release':return respond({value:true})
             case 'http':
-              if(request.method==='POST')return respond({value:{id:'drive-id'}})
+              if(request.method==='POST')return respond({value:{id:request.json.name.endsWith('.bin')?'blob':'drive-id'}})
+              if(request.method==='PATCH'&&request.source){uploaded=true;return respond({value:{id:'blob'}})}
               if(request.method==='PATCH'){mine=request.json;return respond({value:{id:'drive-id'}})}
               if(request.method==='GET'&&request.path.includes('spaces=appDataFolder'))
-                return respond({value:{files:mine?[{name:'nagi-'+status.device+'.json',id:'drive-id',size:100}]:[]}})
+                return respond({value:{files:mine?[{name:'nagi-'+status.device+'.json',id:'drive-id',size:100},...(uploaded?[{name:'nagi-'+'b'.repeat(64)+'.bin',id:'blob',size:42}]:[])]:[]}})
               if(request.method==='GET'&&request.path.includes('alt=media'))return respond({value:mine})
               break
             case 'commit':
-              status.last=request.last
+              if(!request.partial)status.last=request.last
               peers=request.peers
               return respond({value:true})
             case 'logout':
@@ -226,7 +231,11 @@ try {
       await expect(p.locator('#drive-message')).toContainText('progresso sincronizados')
       await expect(p.locator('.sync-account')).toContainText('Última sincronização')
       const writes=await p.evaluate(()=>window.calls.filter(c=>c.method==='POST'||c.method==='PATCH'))
-      assert.equal(writes.length,2)
+      assert.equal(writes.filter(c=>c.source).length,1)
+      assert.equal(writes.find(c=>c.source).source.key,'dictionary:Teste')
+      assert.deepEqual(writes.at(-1).json.order,['Teste'])
+      assert.equal(writes.at(-1).json.catalog.length,1)
+      assert.equal(await p.locator('[data-action="drive-send"],[data-action="drive-pull"]').count(),0)
       assert.deepEqual(writes[0].json.parents,['appDataFolder'])
       assert.equal(writes[1].json.reviews.length,1)
       assert.equal(writes[1].provider,'google')
@@ -235,7 +244,8 @@ try {
       await click('drive-sync')
       await expect(p.locator('#drive-message')).toContainText('progresso sincronizados')
       assert.deepEqual(await p.evaluate(()=>window.calls.filter(c=>c.op==='begin').map(c=>c.interactive)),[false,true])
-      assert.equal(await p.evaluate(()=>window.calls.filter(c=>c.op==='commit').length),2)
+      assert.equal(await p.evaluate(()=>window.calls.filter(c=>c.op==='commit'&&!c.partial).length),2)
+      assert.equal(await p.evaluate(()=>window.calls.filter(c=>c.source).length),1)
       await expect(p.locator('#toast')).not.toContainText('autorizar o Google Drive novamente')
       await shot('drive')
       await click('drive-out')
@@ -257,12 +267,8 @@ try {
     assert.deepEqual(d.lanWorks,['w1'])
     assert.deepEqual(d.narration,[])
     assert.equal(d.works.find(w=>w.id==='w1').path,'media/0.txt')
-    assert.equal(d.cards[0].term, '海')
-    assert.equal(d.examples[0].offset16, 2)
-    assert.equal(d.reviews[0].card, 'c1')
-    assert.equal(d.review_examples[0].example, 'e1')
-    assert.ok(d.sessions[0].seconds >= 1)
-    assert.equal(d.session_metrics[0].chars, 6)
+    for(const key of ['cards','examples','reviews','review_examples','sessions','session_metrics'])assert.deepEqual(d[key],[])
+    assert.equal(d.study,undefined)
     assert.ok(d.works.every(w=>d.lanWorks.includes(w.id)||!w.path))
     await p.reload()
     await click('review', '#nav')

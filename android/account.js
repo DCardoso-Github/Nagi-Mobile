@@ -8,7 +8,7 @@ const cache=()=> {
   const saved=JSON.parse(Nagi.driveData?.()||'{}')
   return saved.device===info.device?saved.peers||[]:[]
 }
-let seq=0,busy=false,code='',local=[],remote=[],message='',failed=false,percent=null
+let seq=0,busy=false,code='',message='',failed=false,percent=null
 const requests=new Map()
 export function native(op,data={}){
   return new Promise((resolve,reject)=>{
@@ -47,7 +47,7 @@ window.driveCode=v=>{code=v;state()}
 export function catalog(){
   try{return collection(cache())}catch{return []}
 }
-function items(shelf,cards,examples){
+function items(cards,examples){
   const rows=[]
   function add(slot,w,path,kind=w.kind,title=w.title){
     if(path)rows.push({slot,id:w.id,kind,title,local:path})
@@ -57,30 +57,21 @@ function items(shelf,cards,examples){
   for(const e of examples)if(terms.has(e.card)){
     add('voice',e,e.voice,'Frase',terms.get(e.card));add('image',e,e.image,'Imagem',terms.get(e.card))
   }
-  for(const {title} of JSON.parse(Nagi.dictionaries?.()||'[]'))rows.push({id:title,title,kind:'Dicionário',slot:'dictionary'})
-  if(Nagi.hasVoice?.())rows.push({id:'pronunciation',slot:'bank',title:'Banco de pronúncias',kind:'Áudio'})
   return rows
 }
-export function panel(shelf,cards,examples){
+export function panel(){
   const {provider,last,ms}=status()
   let controls=''
   if(provider){
-    const published=catalog()
-    const here=items(shelf,cards,examples), installed=new Set(here.map(keyOf)), sent=new Set(published.map(keyOf))
-    local=here.filter(a=>!sent.has(keyOf(a)))
-    remote=published.filter(a=>!installed.has(keyOf(a)))
-    const group=(label,rows,op)=>rows.length?'<details class="drive-group"><summary>'+label+' · '+rows.length+'</summary><div>'+
-      rows.map((a,i)=>'<div class="row"><span>'+esc(a.title)+'<small>'+esc(a.kind)+(a.size?' · '+size(a.size):'')+'</small></span>'+btn(op,op==='drive-pull'?'Baixar':'Enviar', 'sub',(op==='drive-pull'?remote:local).indexOf(a))+'</div>').join('')+'</div></details>':''
+    const resources=catalog()
     controls='<h2>'+ (provider==='google'?'Google Drive':'OneDrive') +'</h2><small>'+(last?'Última sincronização · '+new Date(last).toLocaleString('pt-BR'):'Primeira sincronização pendente')+'</small>'+
       '<div role="status" id="drive-message">'+notice()+'</div>'+
       btn('drive-sync',icon('refresh')+' Sincronizar agora','primary')+
       btn('drive-out','Desconectar conta','link')+
-      '<div class="sync-section">Arquivos opcionais</div>'+
-      [['Dicionários',['dictionary']],['Pronúncias e áudio',['bank','word','voice']],['Imagens dos cartões',['image']]].map(([name,slots])=>{
-        const send=local.filter(r=>slots.includes(r.slot)),pull=remote.filter(r=>slots.includes(r.slot))
-        return '<div class="sync-option"><b>'+name+'</b>'+(pull.length+send.length?
-          group('Baixar',pull,'drive-pull')+group('Enviar',send,'drive-send'):'<small>Nenhum arquivo pendente</small>')+'</div>'
-      }).join('')
+      '<div class="sync-section">Recursos na nuvem</div>'+
+      [['Dicionários',['dictionary']],['Banco de pronúncias',['bank']],['Áudios e imagens dos cartões',['word','voice','image']]].map(([name,slots])=>
+        '<div class="sync-option row"><b>'+name+'</b><strong>'+resources.filter(r=>slots.includes(r.slot)).length+'</strong></div>'
+      ).join('')+'<small>O envio e o download são automáticos. A primeira sincronização pode demorar conforme o tamanho dos arquivos.</small>'
   }else controls='<h2>Conectar uma conta</h2><p class="hint">Escolha a mesma conta usada no computador. No Google Drive, a Nagi acessa somente a própria pasta de dados.</p>'+
       '<div role="status" id="drive-message">'+notice()+'</div>'+
       btn('drive-google',icon('google')+' Google Drive','connect-brand')+btn('drive-ms',icon('sync')+' Microsoft OneDrive','connect-brand')+
@@ -107,17 +98,46 @@ export async function run(op,index,ctx){
       await native('begin',{interactive:op==='drive-sync'})
     }
     const before=cache(),snapshot=copyState(ctx.log)
-    const upload=op==='drive-send'?[local[index]]:[]
-    const download=op==='drive-audio'?[index]:op==='drive-pull'?[keyOf(remote[index])]:[]
-    const io=(method,p)=>{
+    const media=items(ctx.cards,ctx.examples)
+    const paths=new Map(media.map(a=>[keyOf(a),a.local]))
+    const hidden=new Set(snapshot.hiddenDictionaries)
+    let current=''
+    const io=async(method,p)=>{
       if(method==='exchange')return publishJournal(p,snapshot,db,before)
-      if(method==='prepare')p.local=upload.find(a=>keyOf(a)===p.key)?.local
-      return native(method,p)
+      if(method==='sources'){
+        const resources=await native('sources',{media})
+        return resources.map(item=>item.slot==='dictionary'?{...item,enabled:!hidden.has(item.id)}:item)
+      }
+      if(method==='prepare')p.local=paths.get(p.key)
+      const result=await native(method,p)
+      if(method==='commit'){
+        const flags=new Set(ctx.log.hiddenDictionaries)
+        for(const {title,enabled} of p.states||[]){
+          // A switch changed by the user during this sync has priority.
+          if(flags.has(title)!==hidden.has(title))continue
+          if(enabled)flags.delete(title)
+          else flags.add(title)
+        }
+        ctx.log.hiddenDictionaries=[...flags]
+        if(!ctx.save())throw Error('Não foi possível salvar as preferências dos dicionários.')
+      }
+      if(method==='finish'&&result?.path){
+        const {id,slot,path}=result
+        const edits=slot==='word'?ctx.log.edits:ctx.log.sampleEdits
+        if(!Object.prototype.hasOwnProperty.call(edits,id))Object.defineProperty(edits,id,{value:{},enumerable:true,writable:true,configurable:true})
+        edits[id][slot==='word'?'word_audio':slot]=path
+        // Keep each successful download linked even when a later one is interrupted.
+        if(!ctx.save())throw Error('Não foi possível salvar o anexo do cartão.')
+      }
+      return result
     }
-    const result=await synchronize(io,info,{upload,download},(name,n,total)=>{
+    const result=await synchronize(io,info,{mobile:true},(name,n,total,direction)=>{
       const pct=Math.floor(n*100/total)
-      state((upload.length?'Enviando ':'Baixando ')+name+' · '+size(n)+' de '+size(total)+' · '+pct+'%',pct)
-    },(name,index,count)=>state(count?name+' · '+index+' de '+count:name))
+      state(direction+current+' · '+name+' · '+size(n)+' de '+size(total)+' · '+pct+'%',pct)
+    },(name,index,count)=>{
+      current=count?' '+index+' de '+count:''
+      state(name+current)
+    })
     const live=ctx.log
     // Acknowledge only edits from this exact snapshot. A change made during the upload must survive.
     const own=cache().find(p=>p.device===info.device)
@@ -133,17 +153,8 @@ export async function run(op,index,ctx){
         }
       }
     }
-    for(const row of result.downloaded){
-      if(!row?.path)continue
-      const {id,slot,path}=row
-      if(['word','voice','image'].includes(slot)){
-        const edits=slot==='word'?live.edits:live.sampleEdits
-        if(!Object.prototype.hasOwnProperty.call(edits,id))Object.defineProperty(edits,id,{value:{},enumerable:true,writable:true,configurable:true})
-        edits[id][slot==='word'?'word_audio':slot]=path
-      }
-    }
-    if(!ctx.save())throw Error('Não foi possível salvar o download.')
-    message=upload.length?'Envio concluído.':download.length?'Download concluído.':'Cartões, revisões e progresso sincronizados.'
+    if(!ctx.save())throw Error('Não foi possível salvar a sincronização.')
+    message='Cartões, revisões e progresso sincronizados. Dicionários, pronúncias e mídias em dia.'
     return result
   }catch(e){
     failed=true

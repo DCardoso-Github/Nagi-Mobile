@@ -157,7 +157,8 @@ final class Drive {
             case "commit":
                 app.persist("drive-order",new JSONObject().put("order",p.getJSONArray("order")).toString());
                 app.persist("drive-cache",new JSONObject().put("device",prefs.getString("device","")).put("peers",p.getJSONArray("peers")).toString());
-                prefs.edit().putLong("last",p.getLong("last")).apply();return true;
+                if(!p.optBoolean("partial"))prefs.edit().putLong("last",p.getLong("last")).apply();
+                return true;
             case "http":return http(p);
             default:return assets.run(op,p);
         }

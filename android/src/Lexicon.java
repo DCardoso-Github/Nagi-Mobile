@@ -82,6 +82,7 @@ final class Lexicon {
                         db.execSQL("CREATE INDEX IF NOT EXISTS spelling ON terms(term)");
                         db.execSQL("CREATE INDEX IF NOT EXISTS kana ON terms(reading)");
                         db.execSQL("CREATE INDEX IF NOT EXISTS origin ON terms(dict)");
+                        ensureInventory(db);
                         db.delete("terms","dict=?",new String[]{name});
                         int count=0;
                         long limit=2048L<<20;
@@ -96,6 +97,7 @@ final class Lexicon {
                             }
                         }
                         if(count==0)throw new IOException("O pacote não contém um banco de termos.");
+                        remember(db,name,count);
                         db.setTransactionSuccessful();
                         return name+" · "+count+" entradas";
                     }finally{db.endTransaction();}
@@ -106,7 +108,7 @@ final class Lexicon {
 String levels(){
         File bundled=new File(app.current,"dictionary.sqlite");
         JSONArray rows=new JSONArray();
-        if(bundled.isFile())try(SQLiteDatabase db=Main.resource(bundled);
+        for(File src:new File[]{file(),bundled})if(src.isFile())try(SQLiteDatabase db=Main.resource(src);
             Cursor c=db.rawQuery("SELECT term,reading,info,dict FROM meta WHERE kind='freq' AND info GLOB '*N[1-5]*' LIMIT 30000",null)){
             java.util.regex.Pattern pattern=java.util.regex.Pattern.compile("N[1-5]\\b");
             while(c.moveToNext()){
@@ -150,17 +152,39 @@ String levels(){
             .thenComparingInt(a->-a.optInt("score")));
         return new JSONArray(q.isEmpty()?items:items.subList(0,Math.min(60,items.size())));
     }
+    static boolean hasTable(SQLiteDatabase db,String table){
+        try(Cursor c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE name=? AND type='table'",new String[]{table})){
+            return c.moveToFirst();
+        }
+    }
+    // Index the package names once, including dictionaries without a term bank.
+    static void ensureInventory(SQLiteDatabase db){
+        if(hasTable(db,"cloud_packages"))return;
+        db.execSQL("CREATE TABLE cloud_packages(title TEXT PRIMARY KEY,entries INTEGER,imported INTEGER)");
+        db.execSQL("INSERT INTO cloud_packages SELECT dict,count(*),0 FROM terms GROUP BY dict");
+        if(hasTable(db,"meta"))db.execSQL("INSERT OR IGNORE INTO cloud_packages SELECT dict,count(*),0 FROM meta GROUP BY dict");
+    }
+    static void remember(SQLiteDatabase db,String title,int count){
+        db.execSQL("INSERT OR REPLACE INTO cloud_packages VALUES(?,?,?)",new Object[]{title,count,System.currentTimeMillis()});
+    }
     String list(){
         JSONArray rows=new JSONArray();
-        if(file().exists())try(SQLiteDatabase db=Main.resource(file());
-          Cursor c=db.rawQuery("SELECT dict,count(*) FROM terms GROUP BY dict ORDER BY dict",null)){
-            while(c.moveToNext())rows.put(new JSONObject().put("title",c.getString(0)).put("count",c.getInt(1)));
-        }catch(Exception ignored){}
-        File bundled=new File(app.current,"dictionary.sqlite");
-        if(bundled.isFile())try(SQLiteDatabase db=Main.resource(bundled);
-          Cursor c=db.rawQuery("SELECT title,entries FROM packages ORDER BY title",null)){
-            while(c.moveToNext())rows.put(new JSONObject().put("title",c.getString(0)).put("count",c.getInt(1)));
-        }catch(Exception ignored){}
+        Set<String> seen=new HashSet<>();
+        for(File src:new File[]{file(),new File(app.current,"dictionary.sqlite")}){
+            if(!src.isFile())continue;
+            try(SQLiteDatabase db=Main.resource(src)){
+                boolean personal=src.equals(file());
+                String sql=personal?"SELECT title,entries,imported FROM cloud_packages":"SELECT title,entries,0 FROM packages";
+                if(personal&&!hasTable(db,"cloud_packages")){
+                    sql="SELECT dict,count(*),0 FROM terms GROUP BY dict";
+                    if(hasTable(db,"meta"))sql+=" UNION ALL SELECT dict,count(*),0 FROM meta GROUP BY dict";
+                }
+                try(Cursor c=db.rawQuery(sql,null)){
+                    while(c.moveToNext())if(seen.add(c.getString(0)))rows.put(new JSONObject().put("title",c.getString(0))
+                        .put("count",c.getInt(1)).put("stamp",c.getLong(2)+":"+c.getInt(1)));
+                }
+            }catch(Exception ignored){}
+        }
         return sorted(rows,order(),"").toString();
     }
     static void find(SQLiteDatabase db,JSONArray rows,String q,Set<String> hidden)throws Exception{

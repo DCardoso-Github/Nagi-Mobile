@@ -3,11 +3,22 @@ import {activity} from './activity.js'
 import {restoreStudy,recordStudy} from './studySync.js'
 import * as drive from './account.js'
 let launched=false, syncView='cloud'
+let syncTimer
+function scheduleDrive(){
+  if(!drive.account())return
+  clearTimeout(syncTimer)
+  syncTimer=setTimeout(()=>{
+    if(!drive.account())return
+    if(locked||drive.running()){scheduleDrive();return}
+    void runDrive('drive-auto')
+  },5000)
+}
 async function runDrive(op,index){
+  clearTimeout(syncTimer)
   return drive.run(op,index,{
-    db,get log(){return log},save:()=>store(false),notify,pending,
+    db,get log(){return log},get cards(){return cards},get examples(){return examples},save:()=>store(false),notify,pending,
     refresh(){
-      if(!locked&&$('#shade').hidden&&['home','sync','library','review'].includes(page)&&!$('#query')?.value)go(page)
+      if(!locked&&$('#shade').hidden&&['home','sync','library','review','dict'].includes(page)&&!$('#query')?.value&&!$('#q')?.value)go(page)
       else pending()
     }
   })
@@ -126,6 +137,7 @@ function pending() {
 function store(dirty = true) {
   if (dirty) log.dirty = true
   const saved = Nagi.store(JSON.stringify(log))
+  if(saved&&dirty)scheduleDrive()
   if (!saved) notify('Não foi possível gravar. Verifique o espaço no aparelho.')
   pending()
   return saved
@@ -155,7 +167,7 @@ function init() {
     log[key] ??= {}
   log.prefs = { ...defaults, ...log.prefs }
   log.library ??= []
-  log.hiddenDictionaries ??= []
+  log.hiddenDictionaries ??= JSON.parse(Nagi.defaultHiddenDictionaries?.()||'[]')
   applyPrefs()
   const cloud = [...JSON.parse(Nagi.cloudData?.() || '[]'), ...drive.drivePeers()]
   restoreStudy(log,db,cloud)
@@ -199,18 +211,14 @@ async function boot() {
 }
 function delta(selected = []) {
   const data = { format: 'nagi/1', delta: true }
-  for (const k of tables) data[k] = log[k].filter((r) => !r._sent)
-  data.tags=data.cards.filter(c=>c.labels).map(({id,labels})=>({card:id,labels}))
-  data.card_format=data.cards.filter(c=>c.rich).map(({id,rich})=>({card:id,definition:rich,memo:''}))
-  data.study=log.study
+  for (const k of tables) data[k] = []
   data.lanWorks=selected.map(w=>w.id)
   if(selected.length){
-    const ids=new Set(data.lanWorks)
     const narration=new Map((db.narration||[]).map(t=>[t.work,t.path]))
     data.narration=selected.map(w=>({work:w.id,path:asset(w.narration)||asset(narration.get(w.id))})).filter(t=>t.path)
-    data.works=data.works.filter(w=>!ids.has(w.id)).concat(selected.map(w=>({
+    data.works=selected.map(w=>({
       ...workRecord(w),path:asset(w.path),cover:asset(w.cover)||asset(db.identifications?.find(x=>x.work===w.id)?.cover),subtitle:asset(w.subtitle)
-    })))
+    }))
   }
   return JSON.stringify(data)
 }
@@ -328,7 +336,7 @@ function go(key) {
     '<div class="sync-modes">'+btn('sync-cloud',icon('sync')+'Nuvem',onLan?'':'on')+btn('sync-lan',icon('wifi')+'Rede local',onLan?'on':'')+'</div>' +
     '<div class="sync-metrics">'+metrics.map(([id,label,n])=>'<div>'+icon(id)+'<strong>'+num(n)+'</strong><small>'+label+'</small></div>').join('')+'</div>'+
     '<div class="split stack"><div class="stack">'+
-    (!onLan?'<section class="box stack sync-account">'+drive.panel(shelf,cards,examples)+'</section>':
+    (!onLan?'<section class="box stack sync-account">'+drive.panel()+'</section>':
       '<section class="box stack sync-account"><div class="eyebrow">Computador e Android</div><h2>Conectar pela rede local</h2><p class="hint">Na mesma rede Wi-Fi, abra Nuvem no computador e escolha Transferir obras. Cole a conexão ou digite os dois campos.</p>'+
       '<label>Endereço<input id="address" placeholder="192.168.1.12:52120" autocomplete="off"></label><label>Código de uso único<input id="code" placeholder="Cole aqui a conexão" autocomplete="off" autocapitalize="none" spellcheck="false"></label>'+
       btn('connect', 'Conectar', 'primary') +
@@ -337,13 +345,13 @@ function go(key) {
       (!onLan?'<section class="box stack"><h2>Automático ao abrir</h2>'+
         section('cards','Estudo','Cartões, etiquetas, agendamento e histórico de revisões.')+
         section('library','Biblioteca','Metadados, posição, marcadores e tempo de imersão, mesmo sem o arquivo.')+
-        '<div class="sync-section">Sob demanda</div>'+
-        section('Escuta','Dicionários e mídias','Pronúncias, áudios e imagens dos cartões.')+
+        section('dict','Dicionários','Todos os pacotes, inclusive os desativados, na mesma ordem de consulta.')+
+        section('audio','Pronúncias e mídias','Banco de pronúncias, áudios de palavras e frases e imagens dos cartões.')+
         btn('sync-lan',icon('wifi')+'Transferir obras pela rede local'+icon('next'),'sub')+'</section>':
         '<section class="box stack"><h2>Enviar ao computador</h2><small>Marque as obras antes de conectar. O computador deve estar em Receber do Android.</small>'+
         (net.length?'<label class="lan-search"><input type="search" id="net-query" placeholder="Buscar obra" aria-label="Buscar obra para enviar"></label><div class="net-list">'+net.map((w,i)=>
           '<label><input type="checkbox" class="net-work" value="'+i+'"><span lang="ja">'+esc(w.title)+'<small>'+esc(w.kind)+(w.bytes?' · '+Math.ceil(w.bytes/1048576)+' MB':'')+'</small></span></label>').join('')+'</div><small id="net-count">Nenhuma obra selecionada</small>':'<p class="hint">Nenhum arquivo de obra neste aparelho.</p>')+
-        '<small>As revisões e os cartões pendentes acompanham o envio. Ao receber apenas obras, sua coleção é preservada.</small>'+
+        '<small>Pela rede local seguem apenas as obras selecionadas e seus arquivos. Os estudos são sincronizados pela nuvem.</small>'+
       btn('file', 'Abrir arquivo .nagi', 'sub') +
       '</section>')+'<section class="box stack"><div class="eyebrow">Nagi Mobile ' +
       esc(Nagi.version?.()) +
@@ -905,7 +913,7 @@ window.filesDone = (kind, data, message) => {
     for (const row of rows) (log.attach[row.work] ??= {})[kind] = row.path
     store(false)
     go('library')
-  } else if (kind === 'dictionary') go('dict')
+  } else if (kind === 'dictionary') {go('dict');scheduleDrive()}
   notify(
     message ||
       (kind === 'library'
@@ -1369,7 +1377,7 @@ function dictionary() {
       dicts
         .map(
           ({ title, count }, i) =>
-            '<label class="option"><span>' +
+            '<div class="dict-preference"><label class="option"><span>' +
             esc(title) +
             '<small>' +
             num(count) +
@@ -1377,7 +1385,9 @@ function dictionary() {
             i +
             '" ' +
             (log.hiddenDictionaries.includes(title) ? '' : 'checked') +
-            '></label>',
+            '></label><div class="dict-moves">'+[-1,1].map(step=>
+              '<button class="icon" aria-label="'+(step<0?'Subir ':'Descer ')+esc(title)+'" data-move="'+step+'" data-source="'+i+'" '+
+              (dicts[i+step]?'':'disabled')+'>'+icon('next')+'</button>').join('')+'</div></div>',
         )
         .join('') +
       '</div>' +
@@ -1386,12 +1396,27 @@ function dictionary() {
   $('#q').onkeydown = (e) => {
     if (e.key === 'Enter') search()
   }
+  for(const button of document.querySelectorAll('[data-move][data-source]')){
+    button.onclick=()=>{
+      if(drive.running())return notify('Aguarde a sincronização para alterar a ordem.')
+      const from=Number(button.dataset.source),to=from+Number(button.dataset.move)
+      const titles=dicts.map(d=>d.title)
+      titles.splice(to,0,...titles.splice(from,1))
+      if(!Nagi.saveDictionaryOrder?.(JSON.stringify(titles)))return notify('Não foi possível alterar a ordem.')
+      const y=window.scrollY,q=$('#q').value
+      dictionary()
+      $('#q').value=q
+      if(q)search()
+      window.scrollTo(0,y)
+      scheduleDrive()
+    }
+  }
   for (const node of document.querySelectorAll('[data-dict]'))
     node.onchange = () => {
       const name = dicts[+node.dataset.dict].title
       log.hiddenDictionaries = log.hiddenDictionaries.filter((d) => d !== name)
       if (!node.checked) log.hiddenDictionaries.push(name)
-      store(false)
+      if(store(false))scheduleDrive()
       search()
     }
 }
@@ -2631,8 +2656,11 @@ document.addEventListener('click', (e) => {
   }
 })
 window.addEventListener('online',()=>{
-  if(!locked&&!drive.running()&&drive.account()==='google'&&page)void runDrive('drive-auto')
+  if(!locked&&!drive.running()&&drive.account()&&page)void runDrive('drive-auto')
 })
+setInterval(()=>{
+  if(!document.hidden&&!locked&&!drive.running()&&drive.account()&&page)void runDrive('drive-auto')
+},15*60_000)
 window.goBack = () => {
   if (locked) return true
   if (!$('#shade').hidden) {

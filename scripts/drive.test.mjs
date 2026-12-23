@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {activity} from '../android/activity.js'
-import {collection, synchronize, VAULT} from '../android/drive.js'
+import {collection, synchronize, VAULT, keyOf} from '../android/drive.js'
 import {publishJournal} from '../android/journalSync.js'
 import {mergeStudy, recordStudy, restoreStudy} from '../android/studySync.js'
 import {combine} from '../android/sync.js'
@@ -17,6 +17,7 @@ const manifest=(device,log,peers=[])=>publishJournal({device,vault:VAULT,peers},
 
 function providerMock(provider){
   const google=provider==='google', files=new Map(), writes=[]
+  let seq=0
   const http=p=>{
     assert.equal(p.provider,provider)
     const {method,path}=p
@@ -26,7 +27,7 @@ function providerMock(provider){
     if(method==='POST'){
       assert.ok(google)
       assert.deepEqual(p.json.parents,['appDataFolder'])
-      const id=String(files.size+1)
+      const id=String(++seq)
       files.set(p.json.name,{id,name:p.json.name,size:0})
       return {id}
     }
@@ -38,8 +39,8 @@ function providerMock(provider){
     const name=google?[...files.values()].find(f=>f.id===path.match(/files\/(\d+)\?uploadType=media/)[1]).name:
       path.match(/items\/root:\/(nagi-[^:]+):\/content/)[1]
     const data=structuredClone(p.json||p.source)
-    const id=files.get(name)?.id||String(files.size+1)
-    files.set(name,{id,name,data,size:p.source?42:JSON.stringify(data).length})
+    const id=files.get(name)?.id||String(++seq)
+    files.set(name,{id,name,data,size:p.source?(p.source.bytes||42):JSON.stringify(data).length})
     writes.push(name)
     return {id}
   }
@@ -51,7 +52,9 @@ for(const provider of ['google','microsoft']){
     const store=providerMock(provider)
     function client(device,log){
       let known=[]
+      let audio=null
       const io=(op,p)=>{
+        if(op==='sources')return audio?[audio]:[]
         if(op==='exchange')return publishJournal(p,log,db,known)
         if(op==='http')return store.http(p)
         if(op==='commit'){known=p.peers;restoreStudy(log,db,known);return true}
@@ -59,7 +62,7 @@ for(const provider of ['google','microsoft']){
         if(op==='digest')return {sha:'f'.repeat(64)}
         if(op==='release')return
         if(op==='cached')return false
-        if(op==='finish')return {id:p.item.id,path:'media/frase.m4a'}
+        if(op==='finish'){audio=p.item;return {id:p.item.id,path:'media/frase.m4a'}}
         assert.fail(op)
       }
       return {sync:job=>synchronize(io,{device,provider},job),get peers(){return known}}
@@ -100,8 +103,8 @@ for(const provider of ['google','microsoft']){
     assert.equal(store.writes.length,writes)
     assert.equal(combine(db,a,first.peers).cards[0].reps,1)
     assert.equal((await first.sync({upload:[{slot:'voice',id:'e',title:'声',kind:'Frase'}]})).catalog.length,1)
+    assert.equal((await second.sync()).downloaded[0].path,'media/frase.m4a')
     assert.equal((await second.sync()).downloaded.length,0)
-    assert.equal((await second.sync({download:['voice:e']})).downloaded[0].path,'media/frase.m4a')
     assert.equal(store.writes.filter(x=>x.endsWith('.bin')).length,1)
   })
 }
@@ -173,4 +176,111 @@ test('uma obra do celular viaja sem arquivo e conserva sessões e marcadores sem
   assert.equal(merged.sessions.length,1)
   assert.equal(merged.sessions[0].listening,39)
   assert.equal(merged.sessions[0].chars,300)
+})
+
+for(const provider of ['google','microsoft']){
+  test(provider+' · sincroniza recursos e alterações de preferências sem seleção e sem reenvios',async()=>{
+    const {http,writes,files}=providerMock(provider)
+    const dictionary=(title,enabled)=>({slot:'dictionary',id:title,kind:'Dicionário',title,enabled})
+    const entries=[dictionary('Words',1),dictionary('Frequency',0),
+      ...['word','voice','image','bank','work','cover','narration','subtitle'].map(slot=>({
+        title:slot,id:slot==='bank'?'pronunciation':slot,kind:slot,slot,local:'media/private.mp4'
+      }))]
+    function client(device,local){
+      let states=[], order=[], complete=0
+      const io=(op,p)=>{
+        if(op==='http')return http(p)
+        if(op==='exchange')return {version:1,device,vault:VAULT,cards:{word:{}},examples:{voice:{},image:{}},reviews:[],works:[]}
+        if(op==='sources')return local
+        if(op==='prepare')return {ext:p.key.startsWith('dictionary:')?'gz':p.key.startsWith('bank:')?'db':p.key.startsWith('image:')?'jpg':'opus',size:42}
+        if(op==='digest')return {sha:String(entries.findIndex(x=>keyOf(x)===p.key)).repeat(64)}
+        if(op==='release')return
+        if(op==='cached')return false
+        if(op==='finish'){local.push(p.item);return p.item}
+        if(op==='commit'){
+          if(!p.partial)complete++
+          states=p.states
+          order=p.order
+          for(const d of local.filter(x=>x.slot==='dictionary'))d.enabled=states.find(s=>s.title===d.id)?.enabled
+          local.sort((a,b)=>order.indexOf(a.id)-order.indexOf(b.id))
+          return true
+        }
+        assert.fail(op)
+      }
+      return {sync:()=>synchronize(io,{device,provider},{mobile:device===mobile}),local,get order(){return order},get complete(){return complete}}
+    }
+    const a=client(desktop,structuredClone(entries)),b=client(mobile,[])
+    await a.sync()
+    assert.equal(writes.filter(n=>n.endsWith('.bin')).length,6)
+    assert.ok(!JSON.stringify([...files.values()]).includes('private.mp4'))
+    assert.equal((await b.sync()).downloaded.length,6)
+    assert.deepEqual(b.order,['Words','Frequency'])
+    const lookup=(client,id)=>client.local.find(x=>x.id===id)
+    assert.equal(lookup(b,'Frequency').enabled,false)
+    assert.equal(b.complete,1)
+    lookup(b,'Frequency').enabled=true
+    a.local.reverse()
+    await a.sync()
+    await b.sync()
+    await a.sync()
+    assert.deepEqual(b.order,['Frequency','Words'])
+    assert.equal(lookup(a,'Frequency').enabled,true)
+    assert.equal((await b.sync()).downloaded.length,0)
+    assert.equal(writes.filter(n=>n.endsWith('.bin')).length,6)
+    const block=writes.find(n=>n.endsWith('.bin'))
+    files.delete(block)
+    await a.sync()
+    assert.equal(writes.filter(n=>n.endsWith('.bin')).length,7)
+  })
+}
+
+test('Uma interrupção no banco mantém os 50 dicionários e retoma só os blocos faltantes',async()=>{
+  const store=providerMock('google'), chunk=4*1024*1024, bytes=1889503232
+  const packages=Array.from({length:50},(_,i)=>({
+    slot:'dictionary',id:'辞典'+i,title:'辞典'+i,enabled:i<33,kind:'Dicionário',stamp:'123:400'
+  }))
+  const bank={slot:'bank',id:'pronunciation',title:'Banco',kind:'Áudio',stamp:'456:789'}
+  const sources=[...packages,bank], sent=new Set(), installed=new Set()
+  let interrupted=true, completed=0, prepared=0
+  const io=receiver=>(cmd,p)=>{
+    if(cmd==='http'){
+      if(p.source?.key==='bank:pronunciation'){
+        if(p.source.index===350&&interrupted){interrupted=false;throw Error('offline')}
+        assert.ok(!sent.has(p.source.index))
+        sent.add(p.source.index)
+        p.source.bytes=Math.min(chunk,bytes-p.source.index*chunk)
+      }
+      return store.http(p)
+    }
+    if(cmd==='exchange')return {version:1,device:p.device,vault:VAULT,cards:{},examples:{},reviews:[],works:[]}
+    if(cmd==='sources')return receiver?[]:sources
+    if(cmd==='prepare'){
+      prepared++
+      return p.key.startsWith('bank:')?{ext:'db',size:bytes}:{ext:'gz',size:42}
+    }
+    if(cmd==='digest'){
+      const n=sources.findIndex(a=>keyOf(a)===p.key)*10000+p.index
+      return {sha:n.toString(16).padStart(64,'0')}
+    }
+    if(cmd==='release'||cmd==='cached')return false
+    if(cmd==='finish'){installed.add(p.item.id);return true}
+    if(cmd==='commit'){
+      if(!p.partial)completed++
+      assert.deepEqual(p.order,packages.map(d=>d.id))
+      assert.equal(p.states.filter(s=>s.enabled).length,33)
+      assert.equal(p.states.filter(s=>!s.enabled).length,17)
+      return true
+    }
+    assert.fail(cmd)
+  }
+  const sync=()=>synchronize(io(false),{provider:'google',device:desktop})
+  await assert.rejects(sync(),/offline/)
+  assert.equal(completed,0)
+  assert.equal(store.files.get('nagi-'+desktop+'.json').data.catalog.length,50)
+  await sync()
+  assert.equal(sent.size,Math.ceil(bytes/chunk))
+  assert.equal(prepared,52)
+  await synchronize(io(true),{device:mobile,provider:'google'},{mobile:true})
+  assert.equal(installed.size,51)
+  assert.equal(completed,2)
 })

@@ -213,6 +213,24 @@ public final class Main extends Activity implements Pairing.Device {
             runOnUiThread(()->files.select(kind,work));
         }
         @JavascriptInterface public String dictionaries(){return lexicon.list();}
+        @JavascriptInterface public String defaultHiddenDictionaries(){
+            File bundled=new File(current,"dictionary.sqlite");
+            JSONArray disabled=new JSONArray();
+            if(bundled.isFile())try(SQLiteDatabase db=resource(bundled);
+                    Cursor cursor=db.rawQuery("SELECT title FROM preferences WHERE enabled=0",null)){
+                while(cursor.moveToNext())disabled.put(cursor.getString(0));
+            }catch(Exception legacy){}
+            return disabled.toString();
+        }
+        @JavascriptInterface public boolean saveDictionaryOrder(String names){
+            try{
+                JSONArray order=new JSONArray(names);
+                if(order.length()>4096)return false;
+                for(int i=0;i<order.length();i++)if(order.getString(i).length()>300)return false;
+                persist("drive-order",new JSONObject().put("order",order).toString());
+                return true;
+            }catch(Exception e){return false;}
+        }
         @JavascriptInterface public void speak(String text,float rate){runOnUiThread(()->speech.read(text,rate));}
         @JavascriptInterface public void silence(){runOnUiThread(()->speech.stop());}
         @JavascriptInterface public boolean bundled(){return new File(current,"dictionary.sqlite").exists();}
@@ -388,31 +406,16 @@ public final class Main extends Activity implements Pairing.Device {
     public File send()throws Exception{
         String json=readState("changes");
         JSONObject delta=new JSONObject(json);
+        if(delta.getJSONArray("lanWorks").length()==0)throw new IOException("Selecione pelo menos uma obra para enviar.");
         File zip=new File(getCacheDir(),"changes.nagi");
         try(ZipOutputStream z=new ZipOutputStream(new FileOutputStream(zip))){
             z.putNextEntry(new ZipEntry("nagi.json"));z.write(json.getBytes(StandardCharsets.UTF_8));z.closeEntry();
-            JSONArray examples=delta.getJSONArray("examples");
-            Set<String> copied=new HashSet<>();
-            WorkTransfer.send(current,delta,z,copied);
-            for(int i=0;i<examples.length();i++)for(String field:new String[]{"image","voice"}){
-                String name=examples.getJSONObject(i).optString(field,"");
-                if(!name.matches(MEDIA)||!copied.add(name))continue;
-                File f=new File(current,name);
-                z.putNextEntry(new ZipEntry(name));
-                try(FileInputStream in=new FileInputStream(f)){Pairing.copy(in,z,f.length());}
-                z.closeEntry();
-            }
+            WorkTransfer.send(current,delta,z,new HashSet<>());
         }
         return zip;
     }
-    public void confirm()throws Exception{
-        JSONObject journal=new JSONObject(readState("journal"));
-        journal.put("dirty",false);
-        for(String key:new String[]{"reviews","sessions","examples","cards","session_metrics","review_examples","works"}){
-            JSONArray rows=journal.optJSONArray(key);
-            if(rows!=null)for(int n=0;n<rows.length();n++)rows.getJSONObject(n).put("_sent",true);
-        }
-        persist("journal",journal.toString());notice="Alterações salvas no computador.";
+    public void confirm(){
+        notice="Obras enviadas ao computador.";
     }
     void finishTransfer(String msg){moving.set(false);runOnUiThread(()->web.evaluateJavascript("complete("+JSONObject.quote(msg)+")",null));}
     void fail(Exception e){moving.set(false);runOnUiThread(()->web.evaluateJavascript("failed("+JSONObject.quote(e.getMessage()==null?"Falha na transferência. Confira o código e a rede.":e.getMessage())+")",null));}
