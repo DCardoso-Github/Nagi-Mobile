@@ -1750,3 +1750,19 @@ body[data-page='reading'] main .row {
 .catalog-option img {width:56px;height:78px;object-fit:cover;border-radius:7px;flex:none}
 .catalog-option span {display:grid;gap:6px;overflow-wrap:anywhere;min-width:0}
 .catalog-option[aria-pressed=true] {border-color:var(--purple);background:var(--tint)}
+.jp[lang="ja"], .jp[lang="ja"] mark {line-break:strict;word-break:normal;overflow-wrap:break-word}
+.jp .jp-phrase, .jp[lang="ja"] mark.jp-phrase {white-space:nowrap;overflow-wrap:normal}
+.jp[lang="ja"]:has(.jp-phrase) {text-wrap:balance}
+#video-alignment {justify-content:center;margin-top:10px}
+.card-repair {padding:10px;border-radius:16px;background:var(--bg);border:1px solid var(--line);gap:10px}
+.card-repair .repair-row {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.card-repair .repair-row + .repair-row {border-top:1px solid var(--line);padding-top:10px}
+.card-repair .repair-row button {background:var(--paper);color:var(--purple);padding:6px 8px;
+  display:flex;min-width:0;justify-content:center;align-items:center;gap:6px;white-space:normal;font-size:.82rem;line-height:1.3}
+.card-repair .repair-row button svg {width:16px;height:16px;flex-shrink:0}
+.card-repair .repair-row .repair-use,.card-repair [role=status] {grid-column:1/-1;text-align:center}
+.card-repair .repair-row .repair-use {background:var(--tint)}
+.card-repair [role=status] {color:var(--mint);font-weight:600}
+#alignment select {width:100%;min-width:0}
+#alignment [role=status]:empty {display:none}
+#alignment [role=status] {border-radius:12px;padding:12px;background:var(--tint);overflow-wrap:break-word}

@@ -217,7 +217,7 @@ export const sections = [
     'audio',
     'Pronúncia e áudio',
     'Voz japonesa e reprodução',
-    ['tts', 'rate', 'volume', 'speed', 'normalize'],
+    ['tts', 'rate', 'volume', 'speed', 'normalize', 'enhanceVoice'],
   ],
   [
     'Novel',
@@ -284,6 +284,7 @@ const fields = {
   bright: ['Brilho (%)', 50, 150, 5],
   subtitleSize: ['Tamanho da legenda (px)', 14, 48],
   normalize: ['Equilibrar o volume de gravações'],
+  enhanceVoice: ['Realçar voz e reduzir música em novos cartões'],
 }
 export function options(i, p) {
   return (

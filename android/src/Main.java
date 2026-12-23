@@ -31,6 +31,7 @@ public final class Main extends Activity implements Pairing.Device {
     Lexicon lexicon;
     Speech speech;
     AtomicBoolean moving=new AtomicBoolean();
+    final SubtitleReference subtitles=new SubtitleReference(this);
     String notice="";
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
@@ -195,6 +196,10 @@ public final class Main extends Activity implements Pairing.Device {
         return "";
     }
     class Bridge{
+        @JavascriptInterface public void subtitleAnalysis(String src,int track,int ticket){
+            subtitles.start(src,track,ticket);
+        }
+        @JavascriptInterface public void cancelAnalysis(){subtitles.cancel();}
         @JavascriptInterface public void systemBars(boolean dark){runOnUiThread(()->{
             int color=dark?0xff171720:Color.WHITE;
             ((View)web.getParent()).setBackgroundColor(color);
@@ -421,5 +426,5 @@ public final class Main extends Activity implements Pairing.Device {
     void fail(Exception e){moving.set(false);runOnUiThread(()->web.evaluateJavascript("failed("+JSONObject.quote(e.getMessage()==null?"Falha na transferência. Confira o código e a rede.":e.getMessage())+")",null));}
     @Override public void onBackPressed(){web.evaluateJavascript("goBack()",value->{if("false".equals(value))moveTaskToBack(true);});}
     @Override protected void onPause(){speech.stop();web.evaluateJavascript("checkpoint()",null);super.onPause();}
-    @Override protected void onDestroy(){drive.close();speech.close();closeResources();web.destroy();super.onDestroy();}
+    @Override protected void onDestroy(){subtitles.cancel();drive.close();speech.close();closeResources();web.destroy();super.onDestroy();}
 }

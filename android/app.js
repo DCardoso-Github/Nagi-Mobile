@@ -1,4 +1,6 @@
 import {groupImports, identifyGroups, coverUrl} from './catalog.js'
+import {openTiming, cancelTiming, parseText, setTimings, seekSentence, fileReference} from './subtitlePanel.js'
+import {phrases,cleanSubtitle,correctCaption} from './japaneseCaption.js'
 import {activity} from './activity.js'
 import {restoreStudy,recordStudy} from './studySync.js'
 import * as drive from './account.js'
@@ -492,12 +494,15 @@ function say(text) {
 }
 window.voiceUnavailable = () =>
   notify('Confira se há uma voz japonesa instalada nas configurações de fala do Android.')
+function typeset(value){
+  return phrases(value).map(part=>part.trim() && part.length<=9?'<span class="jp-phrase">'+esc(part)+'</span>':esc(part)).join('')
+}
 function highlight(sentence, target, offset) {
-  if (!target) return esc(sentence)
+  if (!target) return typeset(sentence)
   const i = sentence.startsWith(target, offset) ? offset : sentence.indexOf(target)
   return i < 0
-    ? esc(sentence)
-    : esc(sentence.slice(0, i)) + '<mark>' + esc(target) + '</mark>' + esc(sentence.slice(i + target.length))
+    ? typeset(sentence)
+    : typeset(sentence.slice(0, i)) + '<mark'+(target.length<=9?' class="jp-phrase"':'')+'>' + esc(target) + '</mark>' + typeset(sentence.slice(i + target.length))
 }
 // Keep dictionary line breaks and examples while escaping all imported text.
 function definition(text) {
@@ -863,8 +868,8 @@ function manageWork(i) {
       '<div class="list">' +
       tile('identify-work','search', w.details?.identity?.result?'Atualizar metadados':'Identificar obra', 'Pesquisar no AniList e escolher a capa',i) +
       tile('cover', 'library', w.cover ? 'Trocar capa' : 'Adicionar capa', 'JPG, PNG ou WebP', i) +
-      (['Vídeo', 'Escuta'].includes(w.kind)
-        ? tile('subtitle', 'text', w.subtitle ? 'Trocar legenda' : 'Vincular legenda', 'SRT ou VTT', i)
+      (['Vídeo', 'Escuta', 'Novel'].includes(w.kind)
+        ? tile('subtitle', 'text', w.subtitle ? 'Trocar legenda' : 'Vincular legenda', 'SRT, VTT ou ASS', i)
         : '') +
       (w.kind === 'Novel' ? tile('narration', 'audio', 'Vincular audiolivro', 'Narração local', i) : '') +
       '</div>' +
@@ -897,6 +902,7 @@ window.fileProgress = () => {
 window.filesDone = (kind, data, message) => {
   locked = false
   const rows = JSON.parse(data)
+  if(kind==='reference')return fileReference(rows[0],rows[1],message)
   if (kind === 'library') {
     for (const row of rows) {
       const w = { ...row, position: 0, progress: '', status: 'Em andamento', cover: '', subtitle: '' }
@@ -1478,6 +1484,7 @@ function useEntry(i) {
   $('#target').value = $('#sentence').value.includes(r.target) ? r.target : r.term
 }
 function closeDialog() {
+  cancelTiming()
   if (!$('#shade').hidden) stopAudio()
   editId = undefined
   $('#shade').hidden = true
@@ -1494,6 +1501,100 @@ const mobileSource = {
   changed: 0,
   progress: '',
   status: 'Em andamento',
+}
+function repairOptions(edit, samples) {
+  const sentence=$('#sentence'), target=$('#target')
+  const panel=document.createElement('section')
+  panel.className='stack card-repair'
+  sentence.closest('label').before(panel)
+  const picker=document.createElement('select')
+  picker.setAttribute('aria-label','Escolher exemplo do cartão')
+  samples.forEach((e,i)=>picker.add(new Option('Exemplo '+(i+1)+' · '+e.sentence.slice(0,32),e.id)))
+  const initial=()=>{
+    const sample=samples[picker.selectedIndex]
+    sentence.value=sample.sentence
+    sentence.dataset.sample=sample.id
+    sentence.dataset.offset16=String(sample.offset16??-1)
+    target.value=sample.target||edit.term
+    delete sentence.dataset.voice
+    panel.replaceChildren()
+    if(samples.length>1)panel.append(picker)
+    const actions=document.createElement('div')
+    actions.className='repair-row'
+    panel.append(actions)
+    function action(parent,label,handler) {
+      const b=document.createElement('button')
+      b.type='button'
+      b.innerHTML=icon(label.startsWith('Ouvir')?'sound':label.startsWith('Restaurar')?'previous':label.startsWith('Corrigir')?'type':'audio')+esc(label)
+      b.onclick=handler
+      parent.append(b)
+      return b
+    }
+    action(actions,'Corrigir formatação',()=>{
+      const fix=correctCaption(sentence.value,target.value,Number(sentence.dataset.offset16))
+      if(!fix)return notify('Confira o trecho destacado antes de corrigir.')
+      sentence.value=fix.sentence
+      target.value=fix.target
+      sentence.dataset.offset16=String(fix.offset16)
+      notify('Confira a frase antes de salvar.')
+    })
+    action(actions,'Restaurar texto',()=>{
+      sentence.value=sample.sentence
+      target.value=sample.target||edit.term
+      sentence.dataset.offset16=String(sample.offset16??-1)
+    })
+    const current=asset(sample.voice)||asset(log.fragments[sample.id])
+    if(!current||Number(sample.synth))return
+    const controls=document.createElement('div')
+    controls.className='repair-row'
+    panel.append(controls)
+    action(controls,'Ouvir atual',()=>speak([current]))
+    const compare=action(controls,'Comparar voz e original',async()=>{
+      compare.disabled=true
+      compare.textContent='Preparando áudio…'
+      try{
+        const cache=log.voiceVariants??={}
+        const pair=cache[sample.id]
+        const restore=pair?.enhanced===current
+        let other=restore?pair.original:pair?.original===current?pair.enhanced:''
+        if(!other){
+          other=await drive.native('clip',{src:current,whole:true,enhance:true,title:edit.term+'_Frase_Voz'})
+          if(!asset(other))throw Error('Não foi possível realçar o áudio.')
+          cache[sample.id]={original:current,enhanced:other}
+          if(!store(false))return
+        }
+        if(!compare.isConnected)return
+        compare.remove()
+        action(controls,restore?'Ouvir original':'Ouvir realce',()=>speak([other]))
+        const status=document.createElement('small')
+        status.setAttribute('role','status')
+        const use=action(controls,restore?'Restaurar original':'Usar voz realçada',()=>{
+          if(sentence.dataset.voice)delete sentence.dataset.voice
+          else sentence.dataset.voice=other
+          use.setAttribute('aria-pressed',String(!!sentence.dataset.voice))
+          use.textContent=sentence.dataset.voice?'Manter áudio atual':restore?'Restaurar original':'Usar voz realçada'
+          status.textContent=sentence.dataset.voice?(restore?'Ao salvar, usar o original':'Ao salvar, usar a voz realçada'):'Ao salvar, manter o áudio atual'
+        })
+        use.className='repair-use'
+        status.textContent='Ao salvar, manter o áudio atual'
+        controls.append(status)
+      } catch(err){
+        notify(err.message||'Não foi possível preparar o áudio.')
+        compare.disabled=false
+        compare.textContent='Comparar voz e original'
+      }
+    })
+  }
+  picker.onchange=()=>{
+    stopAudio()
+    if(sentence.value!==samples.find(e=>e.id===sentence.dataset.sample)?.sentence||
+        target.value!==(samples.find(e=>e.id===sentence.dataset.sample)?.target||edit.term)||sentence.dataset.voice){
+      picker.value=sentence.dataset.sample
+      return notify('Salve ou restaure este exemplo antes de trocar.')
+    }
+    initial()
+  }
+  initial()
 }
 function dialog(query = '', only = false, edit, lesson) {
   editId = edit?.id
@@ -1554,7 +1655,7 @@ function dialog(query = '', only = false, edit, lesson) {
             fragment.end.toFixed(2) +
             '"></label>' +
             tool('try-clip', 'play', 'Ouvir recorte') +
-            '</div>'
+            '</div><label class="auto"><input type="checkbox" id="clip-enhance" '+(log.prefs.enhanceVoice?'checked':'')+'>Realçar voz no cartão</label><small>Reduz o fundo ao salvar. A prévia toca o áudio original.</small>'
           : '') +
         (reader?.manga
           ? '<label>Arraste sobre a imagem para recortar o quadro.<canvas id="crop"></canvas></label>' +
@@ -1576,6 +1677,7 @@ function dialog(query = '', only = false, edit, lesson) {
     $('#target').value = sample?.target || r.term
     fillDefinition(r.definition || entryList[0]?.definition || '', edit)
     $('#card-kind').value = r.kind === 'grammar' ? 'grammar' : 'term'
+    if(sample)repairOptions(edit,examples.filter(e=>e.card===edit.id))
   }
 }
 function getClip() {
@@ -1586,7 +1688,7 @@ function getClip() {
     notify('Confira o início e o fim do trecho. A duração máxima é de 2 minutos.')
     return null
   }
-  return { src: player.getAttribute('src'), start, end }
+  return { src: player.getAttribute('src'), start, end, enhance: $('#clip-enhance')?.checked ?? false }
 }
 function setupCrop() {
   const canvas = $('#crop'),
@@ -1665,7 +1767,7 @@ async function persistCard() {
   if ($('#with-clip')?.checked && !clip) return
   if (editId) {
     const c = cards.find((c) => c.id === editId),
-      e = examples.find((e) => e.card === editId)
+      e = examples.find((e) => e.card === editId && e.id === $('#sentence').dataset.sample)
     const updates = {
       labels,
       term,
@@ -1683,7 +1785,10 @@ async function persistCard() {
     const local = log.cards.find((x) => x.id === c.id)
     if (local) Object.assign(local, updates)
     if (e) {
-      const props = { sentence, target, offset16: sentence.indexOf(target) }
+      const {offset16,voice}=$('#sentence').dataset
+      const pos=Number(offset16)
+      const props = { sentence, target, offset16: pos>=0&&sentence.startsWith(target,pos)?pos:sentence.indexOf(target) }
+      if(asset(voice))Object.assign(props,{voice,synth:0})
       log.sampleEdits[e.id] = {...log.sampleEdits[e.id],...props}
       const original = log.examples.find((x) => x.id === e.id)
       if (original) Object.assign(original, props)
@@ -1703,9 +1808,9 @@ async function persistCard() {
         created: now,
       })
     }
-    if (store(!!local)) {
+    if (store()) {
       go('cards')
-      notify('Cartão atualizado neste aparelho.')
+      notify('Cartão atualizado.')
     }
     return
   }
@@ -1891,7 +1996,7 @@ function readerIndex() {
     for (let j = 0; j < rows.length && found.length < 80; j++) {
       const line = rows[j],
         text = (r.cues ? line.body : line) || '',
-        pos = r.cues ? line.position : j
+        pos = r.cues ? Math.max(0,line.position + log.prefs.delay) : j
       if (!text || (!q && pos < r.position - (r.cues ? 12 : 2)) || !text.toLowerCase().includes(q)) continue
       found.push(tile('jump', 'text', text.slice(0, 84), r.cues ? fmt(pos) : String(j + 1), pos))
     }
@@ -1980,21 +2085,16 @@ function epub(bytes, r) {
   }
   return lines
 }
-function subs(text) {
-  const time = (s) =>
-    s
-      .replace(',', '.')
-      .split(':')
-      .reduce((a, b) => a * 60 + Number(b), 0)
-  return text
-    .replaceAll('\r', '')
-    .split(/\n\s*\n/)
-    .flatMap((block) => {
-      const m = block.match(/([\d:.,]+)\s*-->\s*([\d:.,]+).*\n([\s\S]+)/)
-      if (!m) return []
-      return [{ position: time(m[1]), end: time(m[2]), body: m[3].replace(/<[^>]*>/g, '').trim() }]
-    })
-}
+window.addEventListener('keydown',event=>{
+  if(!reader || reader.loading || page!=='reading' || !$('#shade').hidden || event.isComposing ||
+     event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey ||
+     !['ArrowLeft','ArrowRight'].includes(event.key) ||
+     event.target.closest?.('input,select,textarea,[contenteditable=true],[role=slider]'))return
+  const player=$('#player')||$('#source audio')
+  if(!player)return
+  event.preventDefault()
+  seekSentence(reader,player,event.key==='ArrowRight'?1:-1,log.prefs.delay,event.shiftKey,turn)
+},true)
 function remember() {
   if (!reader || reader.loading || !$('#shade').hidden || document.hidden) return
   const r = reader,
@@ -2109,13 +2209,17 @@ async function read(w) {
         $('#playback').textContent =
           'Formato incompatível com o aparelho. Use uma versão MP4 (H.264/AAC) ou áudio compatível.'
       }
-      let cues = rows
-      if (asset(w.subtitle) && /\.(srt|vtt)$/.test(w.subtitle)) {
-        const parsed = subs(await (await fetch(w.subtitle)).text())
+      let cues = rows.map(c=>({...c,body:cleanSubtitle(c.body||'')}))
+      if (asset(w.subtitle) && /\.(srt|vtt|ass)$/i.test(w.subtitle)) {
+        const parsed = parseText(await (await fetch(w.subtitle)).text())
         if (r !== reader) return
         if (parsed.length) cues = parsed
       }
-      r.cues = cues
+      setTimings(r,cues,log)
+      if(type==='video')$('#playback').insertAdjacentHTML('afterend',
+        '<div class="row" id="video-alignment">'+(cues.length ?
+          btn('align-sub',icon('refresh')+'Sincronizar legenda','sub') :
+          btn('subtitle',icon('text')+'Vincular legenda','sub',works.findIndex(item=>item.id===w.id)))+'</div>')
       $('#turn').innerHTML =
         btn('skip', icon('previous') + '10 s', 'sub', -10) +
         btn('index', 'Transcrição', 'link') +
@@ -2123,6 +2227,7 @@ async function read(w) {
       applyReader()
       player.ontimeupdate = () => {
         if (r !== reader) return
+        const cues = r.cues
         r.position = player.currentTime
         $('#position').textContent = fmt(r.position)
         const now = r.position - log.prefs.delay
@@ -2148,7 +2253,7 @@ async function read(w) {
         if (!value) r.cue = null
         if (value !== r.text) {
           r.text = value
-          $('#text').textContent = value
+          $('#text').innerHTML = typeset(value)
         }
       }
       $('#position').textContent = fmt(r.position)
@@ -2201,9 +2306,17 @@ async function read(w) {
         : ''
       if (track) {
         const player = $('#source audio')
+        if(asset(w.subtitle)){
+          const parsed=parseText(await (await fetch(w.subtitle)).text())
+          if(r!==reader)return
+          r.times=parsed.map(c=>({s:c.position,e:c.end}))
+        }else if(rows.some((c,i)=>c.position!==i) && rows.every((c,i)=>c.position>=0 && (!i||c.position>=rows[i-1].position))){
+          r.times=rows.map((c,i)=>({s:c.position,e:rows[i+1]?.position??c.position+9}))
+        }
         player.onloadedmetadata = () => {
           if (r === reader) player.currentTime = log.attach[w.id]?.time || 0
         }
+        if(player.readyState>=1)player.onloadedmetadata()
       }
     }
     if (!r.count) throw Error('Sem páginas disponíveis neste arquivo.')
@@ -2502,6 +2615,9 @@ function action(a, key, i) {
       break
     case 'index':
       readerIndex()
+      break
+    case 'align-sub':
+      if(reader?.original?.length)openTiming(reader,log,sheet,store,closeDialog,notify)
       break
     case 'jump':
       jump(i)

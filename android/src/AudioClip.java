@@ -19,12 +19,24 @@ final class AudioClip {
             String src=p.getString("src");
             if(!src.matches(Main.MEDIA)||app.moving.get())throw new IOException();
             File home=app.current;
-            double from=p.getDouble("start"),to=p.getDouble("end");
+            double from,to;
+            if(p.optBoolean("whole",false)){
+                MediaMetadataRetriever reader=new MediaMetadataRetriever();
+                try{
+                    reader.setDataSource(new File(home,src).getPath());
+                    from=0;
+                    to=Long.parseLong(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION))/1000.0;
+                }finally{reader.release();}
+            }else{
+                from=p.getDouble("start");to=p.getDouble("end");
+            }
             if(!(from>=0 && from<to && to-from<=120 && to<10000000))throw new IOException();
             AudioClip clip=new AudioClip();
-            clip.decode(new File(home,src),Math.round(from*SECOND),Math.round(to*SECOND));
+            clip.enhance=p.optBoolean("enhance",false);
+            clip.decode(new File(home,src),Math.round(from*SECOND),Math.round(to*SECOND),null);
+            if(clip.enhance)clip.peak=new Dialogue().process(clip.pcm,clip.side,clip.frames,clip.rate);
             tmp=File.createTempFile("nagi-",".m4a",home);
-            clip.encode(tmp);
+            clip.encode(tmp,!p.optBoolean("whole",false));
             if(tmp.length()<64||home!=app.current||app.moving.get())throw new IOException();
             String dest=Main.mediaName(home,p.getString("title"),"m4a");
             if(!tmp.renameTo(new File(home,dest)))throw new IOException();
@@ -35,8 +47,14 @@ final class AudioClip {
     }
 
     private int rate, frames, peak;
-    private short[] pcm;
-    private void decode(File file,long from,long to)throws IOException{
+    private short[] pcm,side;
+    private boolean enhance;
+    static int[] analyze(File file)throws IOException{
+        SpeechLevels levels=new SpeechLevels();
+        new AudioClip().decode(file,0,21600L*SECOND,levels);
+        return levels.result();
+    }
+    private void decode(File file,long from,long to,SpeechLevels levels)throws IOException{
         MediaExtractor source=new MediaExtractor();
         MediaCodec codec=null;
         try{
@@ -56,7 +74,7 @@ final class AudioClip {
             long deadline=SystemClock.elapsedRealtime()+60000;
             boolean end=false;
             for(;;){
-                if(SystemClock.elapsedRealtime()>deadline)throw new IOException();
+                if(Thread.currentThread().isInterrupted()||SystemClock.elapsedRealtime()>deadline)throw new IOException();
                 int input=end?-1:codec.dequeueInputBuffer(WAIT);
                 if(input>=0){
                     long t=source.getSampleTime();
@@ -70,19 +88,30 @@ final class AudioClip {
                 if(info.size>0){
                     MediaFormat f=codec.getOutputFormat(out);
                     int hz=f.getInteger(MediaFormat.KEY_SAMPLE_RATE),channels=f.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
-                    if(hz<8000||hz>48000||channels<1||channels>8||(rate!=0&&hz!=rate)||
+                    if(hz<8000||hz>(levels==null?48000:96000)||channels<1||channels>8||(rate!=0&&hz!=rate)||
                        (f.containsKey(MediaFormat.KEY_PCM_ENCODING)&&f.getInteger(MediaFormat.KEY_PCM_ENCODING)!=AudioFormat.ENCODING_PCM_16BIT))throw new IOException();
                     rate=hz;
-                    if(pcm==null)pcm=new short[(int)((to-from)*rate/SECOND)+1];
+                    if(levels==null&&pcm==null)pcm=new short[(int)((to-from)*rate/SECOND)+1];
+                    if(enhance&&channels==2&&side==null)side=new short[pcm.length];
+                    boolean center=enhance && channels>=3 && f.containsKey(MediaFormat.KEY_CHANNEL_MASK)
+                        && (f.getInteger(MediaFormat.KEY_CHANNEL_MASK)&AudioFormat.CHANNEL_OUT_FRONT_CENTER)!=0
+                        && (f.getInteger(MediaFormat.KEY_CHANNEL_MASK)&AudioFormat.CHANNEL_OUT_STEREO)==AudioFormat.CHANNEL_OUT_STEREO;
                     ByteBuffer b=codec.getOutputBuffer(out).order(ByteOrder.LITTLE_ENDIAN);
                     b.position(info.offset);b.limit(info.offset+info.size);
                     int base=(int)Math.round((info.presentationTimeUs-from)*rate/1e6);
+                    if(levels!=null)deadline=SystemClock.elapsedRealtime()+60000;
                     for(int i=0;i<info.size/(channels*2);i++){
-                        int sum=0;
-                        for(int c=0;c<channels;c++)sum+=b.getShort();
+                        int left=b.getShort(),right=channels>1?b.getShort():0,sum=left+right,dialogue=0;
+                        for(int c=2;c<channels;c++){
+                            short value=b.getShort();
+                            sum+=value;
+                            if(c==2)dialogue=value;
+                        }
                         int k=base+i;
+                        if(levels!=null){levels.accept(k,rate,sum/channels);continue;}
                         if(k<0||k>=pcm.length)continue;
-                        pcm[k]=(short)(sum/channels);
+                        if(side!=null && channels==2)side[k]=(short)((left-right)/2);
+                        pcm[k]=(short)(center?(9*dialogue+sum/channels)/10:sum/channels);
                         peak=Math.max(peak,Math.abs((int)pcm[k]));
                         frames=Math.max(frames,k+1);
                     }
@@ -90,11 +119,11 @@ final class AudioClip {
                 codec.releaseOutputBuffer(out,false);
                 if((info.flags&EOS)!=0)break;
             }
-            if(frames==0||pcm.length-frames>rate/5)throw new IOException();
+            if(levels==null&&(frames==0||pcm.length-frames>rate/5))throw new IOException();
         }finally{source.release();if(codec!=null)codec.release();}
     }
 
-    private void encode(File file)throws IOException{
+    private void encode(File file,boolean pad)throws IOException{
         MediaFormat fmt=MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC,rate,1);
         fmt.setInteger(MediaFormat.KEY_AAC_PROFILE,MediaCodecInfo.CodecProfileLevel.AACObjectLC);
         fmt.setInteger(MediaFormat.KEY_BIT_RATE,Math.min(96000,rate*3));
@@ -104,7 +133,7 @@ final class AudioClip {
             mux=new MediaMuxer(file.getPath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             encoder.configure(fmt,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);encoder.start();
             MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
-            int lead=rate/20, total=lead+frames+rate/10, fade=rate/200, sent=0, track=-1;
+            int lead=pad?rate/20:0, total=lead+frames+(pad?rate/10:0), fade=rate/200, sent=0, track=-1;
             double gain=peak<64?1:Math.min(6.0,27852.0/peak);
             boolean end=false;
             long deadline=SystemClock.elapsedRealtime()+60000;

@@ -1,6 +1,31 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { changes, combine } from '../android/sync.js'
+import { alignSubtitles, speechIntervals, adjacentCue } from '../android/subtitleSync.js'
+import { correctCaption, phrases } from '../android/japaneseCaption.js'
+
+test('aligns subtitles with a second track or the detected speech and skips gaps',async()=>{
+  const rows=Array.from({length:140},(_,i)=>{
+    const start=8+i*6+(i*i%19)/6
+    return [start,start+0.7+(i*13%23)/10]
+  })
+  const ref=rows.map(([s,e])=>[s*24/25-3,e*24/25-3])
+  const mapped=await alignSubtitles(rows,ref)
+  assert.equal(mapped.rate,24/25)
+  assert.ok(Math.abs(mapped.offset+3)<0.05)
+  const levels=Array(25*870).fill(10)
+  for(const [s,e] of rows)levels.fill(65,Math.round((s+4)*25),Math.round((e+4)*25))
+  assert.ok(Math.abs((await alignSubtitles(rows,speechIntervals(levels))).offset-4)<0.05)
+  await assert.rejects(alignSubtitles(rows,[]))
+  assert.equal(adjacentCue([{s:1,e:2},undefined,{s:5,e:6}],3,-1),0)
+  assert.equal(adjacentCue([{s:1,e:2},undefined,{s:5,e:6}],3,1),2)
+})
+test('keeps the highlighted occurrence when repairing a Japanese sentence',()=>{
+  const old='）𠮷田の機会と 機会を\n増やす。'
+  const fix=correctCaption(old,'機会',old.lastIndexOf('機会'))
+  assert.equal(fix.offset16,'𠮷田の機会と'.length)
+  assert.equal(phrases(fix.sentence).join(''),'𠮷田の機会と機会を増やす。')
+})
 
 const blank = () => ({works:[], cards:[], examples:[], reviews:[], review_examples:[]})
 const one = { id:'c', deck:'A', term:'本', reading:'ほん', definition:'livro', kind:'term', source:'A', suspended:0 }

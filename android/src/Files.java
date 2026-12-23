@@ -41,7 +41,7 @@ final class Files {
         if(ext.matches("mp4|mkv|webm|m4v|mov"))return "Vídeo";
         if(ext.matches("mp3|ogg|oga|opus|wav|flac|m4a|m4b|aac"))return "Escuta";
         if(ext.matches("epub|txt"))return "Novel";
-        if(ext.matches("srt|vtt"))return "Legenda";
+        if(ext.matches("srt|vtt|ass"))return "Legenda";
         return "";
     }
     void result(String kind,JSONArray data,String message){
@@ -53,6 +53,19 @@ final class Files {
         if(resultCode!=Activity.RESULT_OK||data==null||!app.moving.compareAndSet(false,true))return;
         String kind=app.getSharedPreferences("picker",0).getString("kind","library");
         String work=app.getSharedPreferences("picker",0).getString("work","");
+        if("reference".equals(kind)){
+            new Thread(()->{
+                try(InputStream in=input(data.getData());ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                    byte[] bytes=new byte[8192];
+                    for(int n;(n=in.read(bytes))>=0;){
+                        if(out.size()+n>2*1024*1024)throw new IOException();
+                        out.write(bytes,0,n);
+                    }
+                    result(kind,new JSONArray().put(work).put(out.toString("UTF-8")),"");
+                }catch(Exception e){result(kind,new JSONArray().put(work),"Não foi possível ler a legenda. Use um arquivo de até 2 MB.");}
+            }).start();
+            return;
+        }
         app.web.evaluateJavascript("fileProgress()",null);
         new Thread(()->{
             JSONArray added=new JSONArray();

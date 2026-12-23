@@ -26,6 +26,7 @@ export const defaults = {
   pause: false,
   repeat: false,
   delay: 0,
+  enhanceVoice: false,
   rtl: true,
   contrast: 100,
   zoom: 100,

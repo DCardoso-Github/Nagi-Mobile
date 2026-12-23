@@ -43,7 +43,7 @@ const collection = {
     },
   ],
 }
-const browser = await chromium.launch({ channel: 'msedge', headless: true })
+const browser = await chromium.launch({ channel: process.env.NAGI_TEST_CHROMIUM ? undefined : 'msedge', headless: true })
 mkdirSync('.test-output', { recursive: true })
 try {
   for (const [width, height] of [
@@ -288,9 +288,39 @@ try {
     await expect(p.locator('#popup [data-action="listen-example"]')).toBeVisible()
     await click('listen-example','#popup')
     assert.equal(await p.evaluate(()=>window.spoken),'日本語')
+    await p.evaluate(()=>{
+      const db=JSON.parse(Nagi.journal())
+      Object.assign(db.examples[0],{voice:'media/original.m4a',sentence:'）日本語の\n練習で 日本語です。'})
+      db.examples[0].offset16=db.examples[0].sentence.lastIndexOf('日本語')
+      Nagi.store(JSON.stringify(db))
+    })
+    await p.reload()
+    await click('cards','#nav')
+    await click('view-card')
     await click('edit-card', '#popup')
+    await p.evaluate(()=>{ Nagi.drive=(id,json)=>{
+      window.clipRequest=JSON.parse(json)
+      window.driveResult(id,JSON.stringify({value:'media/enhanced.m4a'}))
+    }})
+    const repair=async name=>p.getByRole('button',{name,exact:true}).tap({timeout:3000})
+    await repair('Corrigir formatação')
+    await expect(p.locator('#sentence')).toHaveValue('日本語の練習で日本語です。')
+    await repair('Comparar voz e original')
+    await repair('Usar voz realçada')
+    assert.equal(await p.evaluate(()=>window.clipRequest.enhance&&window.clipRequest.whole),true)
+    assert.equal(await p.evaluate(()=>JSON.parse(Nagi.journal()).examples[0].voice),'media/original.m4a')
+    await shot('repair')
     await p.locator('#definition').fill('idioma japonês')
     await click('save', '#popup')
+    const fixed=await p.evaluate(()=>JSON.parse(Nagi.journal()).examples[0])
+    assert.equal(fixed.voice,'media/enhanced.m4a')
+    assert.equal(fixed.offset16,'日本語の練習で'.length)
+    await click('view-card')
+    await click('edit-card','#popup')
+    await repair('Comparar voz e original')
+    await repair('Restaurar original')
+    await click('save','#popup')
+    assert.equal(await p.evaluate(()=>JSON.parse(Nagi.journal()).examples[0].voice),'media/original.m4a')
     await click('view-card')
     await expect(p.locator('#popup')).toContainText('idioma japonês')
     await click('trash-card', '#popup')
