@@ -98,7 +98,8 @@ final class Files {
            kind.equals("cover")&&!ext.matches("png|jpe?g|webp")||
            kind.equals("narration")&&!type.equals("Escuta"))throw new IOException();
         String title=label.substring(0,Math.min(dot,240));
-        if(kind.equals("library"))title=new SeriesTitle(title,type).resolve(type,app.getSharedPreferences("picker",0).getBoolean("catalogue",true));
+        SeriesTitle parsed=new SeriesTitle(title,type);
+        if(kind.equals("library"))title=parsed.series+parsed.suffix;
         String id=UUID.randomUUID().toString(),path=Main.mediaName(current,title,ext);
         File tmp=new File(current,"import.part"),dst=new File(current,path);
         dst.getParentFile().mkdirs();

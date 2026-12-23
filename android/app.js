@@ -1,3 +1,4 @@
+import {groupImports, identifyGroups, coverUrl} from './catalog.js'
 import {activity} from './activity.js'
 import {restoreStudy,recordStudy} from './studySync.js'
 import * as drive from './account.js'
@@ -20,6 +21,7 @@ window.networkProgress=(sent,total)=>{
 import { changes, combine } from './sync.js'
 import { unzipSync, strFromU8 } from 'fflate'
 const $ = (q) => document.querySelector(q)
+import { grades, gradeName, evidence, studyReference, queryForm } from './reference.js'
 import { daily, defaults, groups, schedule, syllabus, preferences } from './study.js'
 import { btn, esc, icon, tabs, tile, tool, title, sections, options, select, dailyView } from './ui.js'
 const uid = () =>
@@ -44,6 +46,7 @@ const getGroups = () => groups(cards, disabled, log, reviews)
 const dueCount = () => getGroups().reduce((n, [, g]) => n + g.queue.length, 0)
 const cover = (w) =>
   asset(w.cover) ||
+  (Nagi.catalogue?.()!==false&&coverUrl(w.details?.identity?.result?.cover)) ||
   asset(db.identifications?.find((x) => x.work === w.id)?.cover) ||
   (w.kind === 'Mangá' && asset(w.path)
     ? /\.(png|webp|jpe?g)$/.test(w.path)
@@ -182,8 +185,8 @@ function init() {
   pending()
 }
 async function boot() {
-  fetchingLevels = false
-  expanded = []
+  joyo = false
+  schoolGrade = grades[0]
   activeLevel = undefined
   try {
     db = await (await fetch('nagi.json', { cache: 'no-store' })).json()
@@ -850,6 +853,7 @@ function manageWork(i) {
       '>Favorita</label>' +
       btn('save-work', 'Salvar alterações', 'primary', i) +
       '<div class="list">' +
+      tile('identify-work','search', w.details?.identity?.result?'Atualizar metadados':'Identificar obra', 'Pesquisar no AniList e escolher a capa',i) +
       tile('cover', 'library', w.cover ? 'Trocar capa' : 'Adicionar capa', 'JPG, PNG ou WebP', i) +
       (['Vídeo', 'Escuta'].includes(w.kind)
         ? tile('subtitle', 'text', w.subtitle ? 'Trocar legenda' : 'Vincular legenda', 'SRT ou VTT', i)
@@ -861,7 +865,22 @@ function manageWork(i) {
 }
 function workRecord(w) {
   const { id, title, kind, position, progress, status, changed } = w
-  return { id, title, kind, position, progress, status, changed, path: '', cover: '', subtitle: '' }
+  return { id, title, kind, position, progress, status, changed, path: '', cover: '', subtitle: '',
+    ...(w.detailsAt && w.details ? {details:w.details,detailsAt:w.detailsAt} : {}) }
+}
+function identifyWorks(groups) {
+  identifyGroups(groups,{sheet,commit(changes){
+    if(!changes.length){
+      go('library')
+      if(drive.account())void runDrive('drive-sync')
+      return true
+    }
+    const previous=log.works
+    const affected=new Set(changes.map(w=>w.id))
+    log.works=previous.filter(w=>!affected.has(w.id)).concat(changes.map(workRecord))
+    if(!store(false)){log.works=previous;return false}
+    return true
+  }})
 }
 window.fileProgress = () => {
   locked = true
@@ -878,7 +897,10 @@ window.filesDone = (kind, data, message) => {
     }
     store(false)
     go('library')
-    if(drive.account())void runDrive('drive-sync')
+    if(Nagi.catalogue?.() && rows.length) {
+      const ids=new Set(rows.map(w=>w.id))
+      identifyWorks(groupImports(works.filter(w=>ids.has(w.id))))
+    } else if(drive.account())void runDrive('drive-sync')
   } else if (['subtitle', 'narration', 'cover'].includes(kind)) {
     for (const row of rows) (log.attach[row.work] ??= {})[kind] = row.path
     store(false)
@@ -1174,34 +1196,12 @@ function cardDetails(i) {
       '</div>',
   )
 }
-let topics = [],
-  expanded = [],
-  fetchingLevels = false
+let topics = [], joyo = false, schoolGrade = grades[0]
 function progressPage() {
-  if (!fetchingLevels && Nagi.bundled?.()) {
-    fetchingLevels = true
-    fetch('levels.json')
-      .then((r) => r.json())
-      .then((rows) => {
-        expanded = rows.map(([term, reading, level, source]) => ({
-          id: 'v.' + term + '.' + reading,
-          kind: 'term',
-          term,
-          reading: reading || term,
-          level,
-          source,
-        }))
-        if (page === 'progress' && expanded.length && $('#shade').hidden && !$('#query').value) {
-          const top = scrollY
-          progressPage()
-          scrollTo(0, top)
-        }
-      })
-      .catch(() => {
-        fetchingLevels = false
-      })
-  }
   const level = activeLevel || log.prefs.level
+  const items = studyReference().filter(x=>joyo ? x.grade && (schoolGrade===grades[0]||gradeName(x.grade)===schoolGrade) :
+    x.kind===area && x.level===level)
+  const rank = evidence(cards, log.mastery)
   const { week } = stats,
     n = week.reduce((sum, d) => sum + d.reviews, 0),
     ok = week.reduce((sum, d) => sum + d.correct, 0)
@@ -1229,15 +1229,19 @@ function progressPage() {
       ' respostas · ' +
       (n ? Math.round((ok / n) * 100) + '% de acerto' : 'Sem respostas no período') +
       '</small></div></div>' +
-      '<div class="row"><h2>Estudo para o JLPT</h2>' +
+      '<div class="segments study-path">' +
+      btn('study-path', 'JLPT', joyo?'':'selected', 'jlpt') +
+      btn('study-path', 'Jōyō Kanji', joyo?'selected':'', 'joyo') + '</div>' +
+      '<div class="row"><h2>'+(joyo?'常用漢字':'Estudo para o JLPT')+'</h2>' +
+      (joyo?select('level',grades.map(k=>[k,k ]),schoolGrade,'Etapa escolar'):
       select(
         'level',
         ['N5', 'N4', 'N3', 'N2', 'N1'].map((k) => [k, k]),
         level,
         'Nível JLPT',
-      ) +
+      )) +
       '</div>' +
-      '<div class="segments">' +
+      (joyo?'':'<div class="segments">' +
       [
         ['term', 'Vocabulário'],
         ['kanji', 'Kanji'],
@@ -1245,61 +1249,32 @@ function progressPage() {
       ]
         .map(([k, v]) => btn('area', v, k === area ? 'selected' : '', k))
         .join('') +
-      '</div>' +
-      '<div class="filters"><input type="search" id="query" placeholder="Buscar" aria-label="Buscar no JLPT">' +
+      '</div>') +
+      '<div id="study-total" class="box study-total"></div>' +
+      '<div class="filters"><input type="search" id="query" placeholder="Buscar" aria-label="Buscar na lista de estudo">' +
       select(
         'scope',
-        ['Todos', 'Prioridades', 'Sem cartão', 'Dominados'].map((k) => [k, k]),
+        ['Todos', 'Prioridades', 'Faltam', 'No baralho', 'Aprendendo', 'Dominados'].map((k) => [k, k]),
         'Todos',
         'Filtrar',
       ) +
       '</div><div class="stack" id="topics"></div>',
   )
-  const index = new Map(),
-    kanji = new Map()
-  for (const x of [...syllabus, ...expanded]) {
-    if (log.hiddenDictionaries.includes(x.source)) continue
-    const key = x.kind + x.term + '|' + x.reading
-    if (!index.has(key)) index.set(key, x)
-    if (x.kind === 'term')
-      for (const k of x.term.match(/\p{Script=Han}/gu) || []) {
-        if (!kanji.has(k))
-          kanji.set(k, {
-            level: x.level,
-            kind: 'kanji',
-            term: k,
-            reading: '',
-            id: 'k.' + k,
-            words: new Set(),
-          })
-        const entry = kanji.get(k)
-        if (x.level > entry.level) entry.level = x.level
-        entry.words.add(x.term)
-      }
-  }
-  const terms = new Set(cards.map((c) => c.term)),
-    known = new Set(cards.filter((c) => c.stability >= 21).map((c) => c.term))
-  const items = [...(area === 'kanji' ? kanji : index).values()].filter(
-    (x) => x.kind === area && x.level === level,
-  )
   const draw = (offset = 0) => {
-    const q = $('#query').value.trim(),
-      scope = $('#scope').selectedIndex
-    const list = items.filter(
-      (x) =>
-        (!q || x.term.includes(q) || x.reading.includes(q)) &&
-        (!scope ||
-          (scope === 1
-            ? log.priorities[x.id]
-            : scope === 2
-              ? !terms.has(x.term)
-              : log.mastery[x.id] || known.has(x.term))),
-    )
+    const q = queryForm($('#query').value), scope = $('#scope').selectedIndex
+    const counts = [0,0,0,0]
+    for(const item of items)counts[rank(item)]++
+    $('#study-total').innerHTML='<div class="row"><b>'+num(counts[3])+' de '+num(items.length)+'</b><small>Domínio estimado</small></div>'+
+      '<progress value="'+counts[3]+'" max="'+(items.length||1)+'" aria-label="Domínio"></progress>'+
+      '<div class="steps">'+['Faltam','No baralho','Aprendendo','Dominados'].map((label,i)=>'<span><small>'+label+'</small><b>'+num(counts[i])+'</b></span>').join('')+'</div>'
+    const list = items.filter(x=>
+      (!q||queryForm([x.term,x.reading,x.definition,...(x.words||[])].join(' ')).includes(q))&&
+      (!scope||(scope===1?log.priorities[x.id]:rank(x)===scope-2)))
     topics = list.slice(offset, offset + 36)
     $('#topics').innerHTML =
       pager(list.length, offset, 'item', 'itens') +
       '<div class="topics ' +
-      area +
+      (joyo?'kanji':area) +
       '">' +
       topics
         .map((x, i) =>
@@ -1310,19 +1285,24 @@ function progressPage() {
               esc(x.term) +
               '</b>' +
               (x.reading && x.reading !== x.term ? '<small>' + esc(x.reading) + '</small>' : ''),
-            log.mastery[x.id] || known.has(x.term) ? 'good' : terms.has(x.term) ? 'sub' : '',
+            rank(x)===3 ? 'good' : rank(x) ? 'sub' : '',
             i,
           ),
         )
         .join('') +
-      '</div><small>Guia inicial da Nagi' +
-      (expanded.length ? ' com os níveis do pacote instalado' : '') +
-      '. O nível de cada kanji é estimado pelo vocabulário.</small>'
+      '</div>'+(list.length?'':'<small>Nenhum item corresponde ao filtro.</small>')+
+      '<details><summary>Sobre a lista e o domínio</summary><small>'+
+      (joyo?'Tabela Jōyō de 2010 · distribuição escolar do MEXT. O domínio é compartilhado com o JLPT.':
+       'Referência fixa de preparação. O JLPT não publica uma lista oficial fechada.')+
+      ' O domínio de um kanji pode ser marcado ou estimado com duas palavras distintas dominadas. '+
+      'Dados adaptados de OpenJLPT · Jonathan Waller · JMdict e KANJIDIC2 (EDRDG) · Tatoeba. '+
+      'github.com/evanclan/OpenJLPT · CC BY-SA 4.0 · https://creativecommons.org/licenses/by-sa/4.0/</small></details>'
   }
   filter = draw
   $('#query').oninput = $('#scope').onchange = () => draw()
   $('#level').onchange = (e) => {
-    activeLevel = e.target.value
+    if(joyo)schoolGrade=e.target.value
+    else activeLevel = e.target.value
     progressPage()
     $('#level').scrollIntoView({ block: 'center' })
   }
@@ -1401,7 +1381,7 @@ function dictionary() {
         )
         .join('') +
       '</div>' +
-      '<small>O guia inicial de JLPT e os cartões salvos também ficam disponíveis offline.</small>',
+      '<small>O catálogo de JLPT e Jōyō e os cartões salvos também ficam disponíveis offline.</small>',
   )
   $('#q').onkeydown = (e) => {
     if (e.key === 'Enter') search()
@@ -2331,7 +2311,7 @@ function action(a, key, i) {
           '<div class="list">' +
             tile('import', 'folder', 'Escolher arquivos', 'Vídeos, livros, mangás e áudio', 'library') +
             tile('file', 'download', 'Importar pacote .nagi', 'Coleção do Desktop') +
-            '</div><label class="auto"><input id="catalogue" type="checkbox" '+(Nagi.catalogue?.()===false?'':'checked')+'>Buscar título japonês no AniList</label><p class="hint">A consulta envia apenas o nome da série. Sem uma correspondência exata, a Nagi mantém o título local.</p><p class="hint">Selecione vários arquivos para importar em lote. Para anexar uma legenda ou narração, abra o menu da obra na biblioteca.</p>',
+            '</div><label class="auto"><input id="catalogue" type="checkbox" '+(Nagi.catalogue?.()===false?'':'checked')+'>Buscar título japonês no AniList</label><p class="hint">A consulta envia apenas o nome da série. Escolha uma capa e confirme para aplicar a ficha às partes compatíveis do lote.</p><p class="hint">Selecione vários arquivos para importar em lote. Para anexar uma legenda ou narração, abra o menu da obra na biblioteca.</p>',
         ) || true
       )
     case 'import':
@@ -2358,6 +2338,15 @@ function action(a, key, i) {
       break
     case 'work':
       manageWork(i)
+      break
+    case 'identify-work':
+      if(Nagi.catalogue?.()===false){
+        sheet('Identificar obra','<p>Permitir a consulta pelo título no AniList para selecionar os metadados e a capa?</p>'+btn('allow-identify','Ativar consultas','primary',i))
+      }else identifyWorks([[works[i]]])
+      break
+    case 'allow-identify':
+      Nagi.setCatalogue(true)
+      identifyWorks([[works[i]]])
       break
     case 'save-work': {
       const w = works[i],
@@ -2450,6 +2439,13 @@ function action(a, key, i) {
       store()
       go('cards')
       break
+    case 'study-path': {
+      const top=scrollY
+      joyo=key==='joyo'
+      progressPage()
+      scrollTo(0,top)
+      break
+    }
     case 'area': {
       const top = scrollY
       area = key

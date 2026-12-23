@@ -1724,3 +1724,18 @@ body[data-page='reading'] main .row {
 .work-history summary { color:var(--purple); font-weight:600;cursor:pointer }
 .work-history details .row { padding:.45rem 0; font-size:.9rem }
 .work-history p { white-space:pre-line }
+
+.study-path {scroll-margin-top:calc(env(safe-area-inset-top,0px) + 74px)}
+.study-total {display:grid;gap:12px}
+.study-total progress {width:100%;height:7px;accent-color:var(--purple)}
+.study-total .steps {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;text-align:center}
+.study-total .steps span {display:grid;gap:4px;align-content:space-between}
+.study-total .steps small {font-size:clamp(10px,2.7vw,13px);overflow-wrap:anywhere}
+#topics details {overflow-wrap:anywhere}
+#topics .topics button {min-width:0;overflow-wrap:anywhere}
+
+#catalog-items {gap:8px}
+.catalog-option {display:flex;gap:14px;align-items:center;justify-content:flex-start;text-align:start;background:var(--bg);padding:10px;border:1px solid var(--line)}
+.catalog-option img {width:56px;height:78px;object-fit:cover;border-radius:7px;flex:none}
+.catalog-option span {display:grid;gap:6px;overflow-wrap:anywhere;min-width:0}
+.catalog-option[aria-pressed=true] {border-color:var(--purple);background:var(--tint)}

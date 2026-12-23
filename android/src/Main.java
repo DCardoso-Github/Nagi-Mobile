@@ -73,6 +73,12 @@ public final class Main extends Activity implements Pairing.Device {
                     if(!r.getUrl().toString().startsWith(HOME))throw new IOException();
                     String path=r.getUrl().getPath().substring(1);
                     if(path.matches("(manrope|inter)\\.woff2"))return new WebResourceResponse("font/woff2",null,getAssets().open(path));
+                    if(path.equals("catalog-search")) {
+                        if(!getSharedPreferences("picker",0).getBoolean("catalogue",true))throw new IOException();
+                        return bytes("application/json",SeriesTitle.search(r.getUrl().getQueryParameter("title"),r.getUrl().getQueryParameter("kind")).toString().getBytes(StandardCharsets.UTF_8));
+                    }
+                    if(path.equals("catalog-cover") && getSharedPreferences("picker",0).getBoolean("catalogue",true))
+                        return bytes("image/jpeg",SeriesTitle.poster(r.getUrl().getQueryParameter("src"),getCacheDir()));
                     if(path.equals("levels.json"))return bytes("application/json",lexicon.levels().getBytes(StandardCharsets.UTF_8));
                     if(path.equals("notices.txt"))return new WebResourceResponse("text/plain","utf-8",getAssets().open(path));
                     if(path.matches("(index\\.html|app\\.js|app\\.css|logo\\.png)"))

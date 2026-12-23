@@ -58,7 +58,11 @@ try {
     p.on('pageerror', (e) => errors.push(e.message))
     await p.route('https://nagi.invalid/**', (r) => {
       const key = new URL(r.request().url()).pathname.slice(1)
-      if (key.startsWith('page/'))
+      if(key==='catalog-search')return r.fulfill({json:[
+        {title:'星空',key:'anilist:1',year:2025,cover:'https://s4.anilist.co/cover.jpg',provider:'AniList',kind:'Anime'},
+        {title:'星空の夜',key:'anilist:2',year:2026,provider:'AniList',kind:'Anime'}
+      ]})
+      if (key==='catalog-cover'||key.startsWith('page/'))
         return r.fulfill({ contentType: 'image/png', body: Buffer.from(apk['assets/logo.png']) })
       const body =
         key === 'nagi.json'
@@ -318,13 +322,49 @@ try {
     await click('home', '#nav')
     await click('progress')
     await p.locator('#level').selectOption('N2')
+    await expect(p.locator('#study-total')).toContainText('1.778')
     await p.locator('[data-action="area"][data-i="grammar"]').tap()
+    await expect(p.locator('#study-total')).toContainText('123')
     await click('topic')
     await expect(p.locator('#popup .meaning')).toBeVisible()
     await click('close', '#popup')
     await p.locator('[data-action="area"][data-i="kanji"]').tap()
+    await expect(p.locator('#study-total')).toContainText('398')
+    await p.locator('#query').fill('海') // search includes related words
+    await p.locator('#query').fill('')
+    await click('topic')
+    await expect(p.locator('#popup')).toContainText('traço')
+    await click('close','#popup')
+    await p.locator('[data-action="study-path"][data-i="joyo"]').tap()
+    await expect(p.locator('#study-total')).toContainText('2.136')
+    await p.locator('.study-path').evaluate(e=>e.scrollIntoView({block:'start'}))
+    if(width===390)await p.locator('#toast').waitFor({state:'hidden'})
+    await shot('joyo')
+    await p.locator('#level').selectOption('1º ano')
+    await expect(p.locator('#study-total')).toContainText('80')
+    await p.locator('#query').fill('一')
     await click('topic')
     await expect(p.locator('#popup')).toContainText('Palavras com este kanji')
+    await expect(p.locator('#popup')).toContainText('音読み')
+    await click('close','#popup')
+    await p.evaluate(()=>{
+      window.Nagi.catalogue=()=>true
+      window.filesDone('library',JSON.stringify([1,2].map(n=>({
+        id:'movie-'+n,title:'Hoshizora 第'+n+'話',path:'media/test'+n+'.mp4',kind:'Vídeo',changed:Date.now()
+      }))), '')
+    })
+    const confirm=p.locator('#catalog-confirm')
+    await expect(confirm).toBeDisabled()
+    await expect(p.locator('#catalog-items img')).toHaveCount(1)
+    await p.locator('.catalog-option').last().tap()
+    await expect(confirm).toHaveText('Confirmar em 2 partes')
+    await confirm.tap()
+    const imported=await p.evaluate(()=>JSON.parse(Nagi.journal()).works.filter(w=>w.id.startsWith('movie-')))
+    assert.deepEqual(imported.map(w=>w.title).sort(),['星空の夜 第1話','星空の夜 第2話'])
+    assert.ok(imported.every(w=>w.details.identity.result.key==='anilist:2'))
+    await p.reload()
+    await click('library','#nav')
+    await expect(p.locator('#app')).toContainText('星空の夜')
     assert.deepEqual(errors, [])
     console.log(width, 'OK · revisão, leitura, consulta, criação, envio, persistência')
     await p.close()
