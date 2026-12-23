@@ -65,6 +65,65 @@ final class MatroskaTiming {
         for(int j=0;j<bytes.length;j++)bytes[j]=(byte)next();
         return new String(bytes,StandardCharsets.UTF_8).trim();
     }
+    interface Chapter { void add(double start, double end, String title) throws Exception; }
+
+    static void chapters(File file, Chapter output) throws Exception {
+        try(RandomAccessFile in=new RandomAccessFile(file,"r")){
+            MatroskaTiming parser=new MatroskaTiming(in,-1,null);
+            long limit=in.length();
+            for(int count=0;parser.pos<limit && count<100000;count++){
+                int id=parser.header(limit);
+                if(id==0x18538067){limit=parser.end;continue;}
+                if(id==0x1043a770){
+                    parser.editions(parser.end,output);
+                    return;
+                }
+                parser.pos=parser.end; // Seek over clusters without decoding frames.
+            }
+        }
+    }
+    private void editions(long limit,Chapter output)throws Exception {
+        for(int i=0;i<256 && pos<limit;i++){
+            int id=header(limit);
+            long stop=end;
+            if(id==0x45b9){
+                // Only the first, non-ordered edition uses the raw video timeline.
+                long start=pos;
+                for(int k=0;k<4096 && pos<stop;k++){
+                    if(header(stop)==0x45dd && integer()!=0)return;
+                    pos=end;
+                }
+                pos=start;
+                for(int k=0;k<4096 && pos<stop;k++){
+                    int item=header(stop);
+                    long finish=end;
+                    if(item==0xb6)atom(finish,output);
+                    pos=finish;
+                }
+                return;
+            }
+            pos=stop;
+        }
+    }
+    private void atom(long limit,Chapter output)throws Exception {
+        double from=-1,to=0;
+        String title="";
+        for(int j=0;j<256 && pos<limit;j++){
+            int id=header(limit);
+            long stop=end;
+            if(id==0x91)from=integer()/1e9;
+            if(id==0x92)to=integer()/1e9;
+            if(id==0x4598 && integer()==0)return;
+            if(id==0x80 && title.isEmpty()){
+                for(int i=0;i<32 && pos<stop;i++){
+                    if(header(stop)==0x85)title=label();
+                    pos=end;
+                }
+            }
+            pos=stop;
+        }
+        if(from>=0)output.add(from,to,title);
+    }
     private void segment(long bound)throws Exception {
         while(pos<bound){
             int id=header(bound);

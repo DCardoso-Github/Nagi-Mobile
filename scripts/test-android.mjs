@@ -60,7 +60,7 @@ try {
       const key = new URL(r.request().url()).pathname.slice(1)
       if(key==='catalog-search')return r.fulfill({json:[
         {title:'星空',key:'anilist:1',year:2025,cover:'https://s4.anilist.co/cover.jpg',provider:'AniList',kind:'Anime'},
-        {title:'星空の夜',key:'anilist:2',year:2026,provider:'AniList',kind:'Anime'}
+        {title:'星空の夜',key:'anilist:2',mal:42,year:2026,provider:'AniList',kind:'Anime'}
       ]})
       if (key==='catalog-cover'||key.startsWith('page/'))
         return r.fulfill({ contentType: 'image/png', body: Buffer.from(apk['assets/logo.png']) })
@@ -449,6 +449,15 @@ try {
     await click('close','#popup')
     await p.evaluate(()=>{
       window.Nagi.catalogue=()=>true
+      window.chapterQueries=[]
+      window.Nagi.drive=(id,json)=>{
+        const data=JSON.parse(json)
+        window.chapterQueries.push(data)
+        const value=data.op==='episodeChapters'
+          ? {duration:1440,chapters:[{start_time:3,end_time:93,tags:{title:'OP'}}]}
+          : {results:[{skipType:'ed',interval:{startTime:1300,endTime:1390},episodeLength:1440}]}
+        queueMicrotask(()=>window.driveResult(id,JSON.stringify({value})))
+      }
       window.filesDone('library',JSON.stringify([1,2].map(n=>({
         id:'movie-'+n,title:'Hoshizora 第'+n+'話',path:'media/test'+n+'.mp4',kind:'Vídeo',changed:Date.now()
       }))), '')
@@ -462,6 +471,35 @@ try {
     const imported=await p.evaluate(()=>JSON.parse(Nagi.journal()).works.filter(w=>w.id.startsWith('movie-')))
     assert.deepEqual(imported.map(w=>w.title).sort(),['星空の夜 第1話','星空の夜 第2話'])
     assert.ok(imported.every(w=>w.details.identity.result.key==='anilist:2'))
+    await p.waitForFunction(()=>window.chapterQueries.filter(q=>q.op==='skipTimes').length===2)
+    const episodes=await p.evaluate(()=>window.chapterQueries.filter(q=>q.op==='skipTimes'))
+    assert.deepEqual(episodes.map(q=>q.episode).sort(),[1,2])
+    assert.ok(episodes.every(q=>q.mal===42 && q.duration===1440 && !q.src))
+    await p.locator('#shelf article').filter({hasText:'星空の夜 第1話'}).locator('[data-action="work"]').tap()
+    await click('chapters','#popup')
+    await expect(p.locator('#episode-status')).toContainText('Abertura · 0:03 – 1:33')
+    await expect(p.locator('#episode-status')).toContainText('Encerramento · 21:40 – 23:10')
+    await p.locator('#scan-all').tap()
+    await expect(p.locator('#episode-status')).toContainText('2 de 2 vídeos')
+    await click('close','#popup')
+    await p.locator('.work').filter({hasText:'星空の夜 第1話'}).tap()
+    const setTime=sec=>p.locator('#player').evaluate((player,sec)=>{
+      Object.defineProperty(player,'currentTime',{configurable:true,writable:true,value:sec})
+      player.dispatchEvent(new Event('timeupdate'))
+    },sec)
+    const skip=p.locator('.episode-skip')
+    await setTime(2)
+    await expect(skip).toBeHidden()
+    await setTime(3)
+    await expect(skip).toHaveText('Pular abertura')
+    await skip.tap()
+    assert.equal(await p.locator('#player').evaluate(v=>v.currentTime),93)
+    await expect(skip).toBeHidden()
+    await setTime(1325)
+    await expect(skip).toHaveText('Pular encerramento')
+    await skip.tap()
+    assert.equal(await p.locator('#player').evaluate(v=>v.currentTime),1390)
+    await expect(skip).toBeHidden()
     await p.reload()
     await click('library','#nav')
     await expect(p.locator('#app')).toContainText('星空の夜')

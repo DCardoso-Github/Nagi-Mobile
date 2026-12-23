@@ -57,6 +57,7 @@ public final class Main extends Activity implements Pairing.Device {
         setContentView(safe);
         safe.requestApplyInsets();
         WebSettings s=web.getSettings();
+        s.setDomStorageEnabled(true);
         s.setJavaScriptEnabled(true);s.setAllowFileAccess(false);s.setAllowContentAccess(false);
         s.setCacheMode(WebSettings.LOAD_NO_CACHE);
         s.setMediaPlaybackRequiresUserGesture(false);

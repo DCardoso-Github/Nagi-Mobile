@@ -1,3 +1,4 @@
+import { activeChapter, chapterName, createChapterIndex } from './episodeChapters.js'
 import {groupImports, identifyGroups, coverUrl} from './catalog.js'
 import {openTiming, cancelTiming, parseText, setTimings, seekSentence, fileReference} from './subtitlePanel.js'
 import {phrases,cleanSubtitle,correctCaption} from './japaneseCaption.js'
@@ -53,6 +54,22 @@ let allCards = [],
   filter,
   activeLevel,
   area = 'term'
+const chapterIndex = createChapterIndex(drive.native, localStorage)
+let importedIdentities = new Map(), importedCatalog = new Map()
+const localVideo = w => w.kind === 'Vídeo' && !!asset(w.path)
+function chapterJob(w) {
+  // Older LAN imports keep the catalog and identification as JSON strings.
+  const identity = w.details?.identity || importedIdentities.get(w.id)
+  const decode = value => {
+    try { return typeof value === 'string' ? JSON.parse(value) : value } catch { return null }
+  }
+  const result = decode(identity?.result)
+  const catalog = decode(w.details?.catalog?.metadata || importedCatalog.get(w.id))
+  const mal = identity?.state==='manual' ? result?.mal : catalog?.mal ?? result?.mal
+  const episode = decode(identity?.local)?.episode ?? w.title?.match(/第(\d+)話/u)?.[1] ?? w.part
+  return {id:w.id, src:asset(w.path), file:w.path, online:Nagi.catalogue?.() !== false,
+    mal:Number(mal)||0, episode:Number(episode)||0}
+}
 const openShelf = () => shelf.filter((w) => !log.trash[w.id])
 const byRecent = (a, b) => b.changed - a.changed
 const getGroups = () => groups(cards, disabled, log, reviews)
@@ -196,6 +213,9 @@ function init() {
     return {...file,...attachments,...w,path:file?.path||'',remote:!file}
   })
   works = openShelf().sort(byRecent)
+  importedIdentities=new Map((db.identifications || []).map(row=>[row.work,row]))
+  importedCatalog=new Map((db.catalog || []).map(row=>[row.work,row.metadata]))
+  chapterIndex.observe(works.filter(localVideo).map(chapterJob))
   pending()
 }
 async function boot() {
@@ -848,6 +868,45 @@ function activitySummary(w) {
       '<div class="row"><small>'+esc(new Date(r.stamp).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'}))+'</small><b>'+duration(r.seconds)+'</b></div>').join('')+'</details>':'')+
     '</section>'
 }
+function chapterStatus(w) {
+  const report=chapterIndex.read(chapterJob(w))
+  const labels=report?.marks.map(m=>chapterName(m.type)+' · '+fmt(m.start)+' – '+fmt(m.end)) || []
+  if(report?.issue)labels.push(report.issue==='file'?'Arquivo indisponível':'AniSkip indisponível')
+  return labels.join(' • ') || (report?'Nenhuma marcação compatível':'Identificar capítulos do vídeo')
+}
+function chapterPanel(i) {
+  const w=works[i]
+  if(!localVideo(w))return
+  const group=groupImports(works.filter(localVideo)).find(rows=>rows.some(row=>row.id===w.id)) || [w]
+  const job=chapterJob(w)
+  const info = !job.online ? 'A consulta online está desativada. Serão usados os capítulos do arquivo.'
+    : !job.mal || !job.episode ? 'Para consultar o AniSkip, identifique a série e confira o número do episódio.'
+    : 'O Nagi lê os capítulos do vídeo e consulta o AniSkip pelo ID da série, número do episódio e duração.'
+  sheet('Abertura e encerramento','<strong lang="ja">'+esc(w.title)+'</strong>'+
+      '<div id="episode-status" role="status">'+esc(chapterStatus(w))+'</div>'+
+      '<p class="hint">'+info+'</p>'+
+      '<button type="button" id="scan-one" class="primary">'+icon('refresh')+'Analisar episódio</button>'+
+      (group.length>1?'<button type="button" id="scan-all">Analisar '+group.length+' vídeos</button>':''))
+  const label=$('#episode-status'),one=$('#scan-one'),all=$('#scan-all')
+  async function scan(list){
+    one.disabled=true
+    if(all)all.disabled=true
+    let count=0,found=0,issues=0
+    for(const item of list){
+      label.textContent='Analisando vídeo '+(++count)+' de '+list.length+'…'
+      const report=await chapterIndex.analyze(chapterJob(item),true)
+      if(report.marks.length)found++
+      if(report.issue)issues++
+    }
+    label.textContent=chapterStatus(w)+(list.length>1?' • '+found+' de '+list.length+' vídeos com marcações.'+
+        (issues?' Análise incompleta em '+issues+'.':''):'')
+    one.disabled=false
+    if(all)all.disabled=false
+  }
+  one.onclick=()=>scan([w])
+  if(all)all.onclick=()=>scan(group)
+}
+
 function manageWork(i) {
   const w = works[i]
   sheet(
@@ -867,6 +926,7 @@ function manageWork(i) {
       btn('save-work', 'Salvar alterações', 'primary', i) +
       '<div class="list">' +
       tile('identify-work','search', w.details?.identity?.result?'Atualizar metadados':'Identificar obra', 'Pesquisar no AniList e escolher a capa',i) +
+      (localVideo(w)?tile('chapters','Vídeo','Abertura e encerramento',chapterStatus(w),i):'') +
       tile('cover', 'library', w.cover ? 'Trocar capa' : 'Adicionar capa', 'JPG, PNG ou WebP', i) +
       (['Vídeo', 'Escuta', 'Novel'].includes(w.kind)
         ? tile('subtitle', 'text', w.subtitle ? 'Trocar legenda' : 'Vincular legenda', 'SRT, VTT ou ASS', i)
@@ -2137,6 +2197,7 @@ function checkpoint() {
 }
 window.checkpoint = checkpoint
 function finishSession() {
+  reader?.stopChapters?.()
   if (!reader) return
   checkpoint()
   $('#player')?.pause()
@@ -2202,6 +2263,42 @@ async function read(w) {
         type +
         '><small id="playback"></small>'
       const player = $('#player')
+      if(type==='video'){
+        const job=chapterJob(w)
+        const stage=document.createElement('div')
+        stage.className='episode-stage'
+        player.replaceWith(stage)
+        stage.append(player)
+        const skip=document.createElement('button')
+        skip.className='episode-skip'
+        skip.type='button'
+        skip.hidden=true
+        stage.append(skip)
+        let marks=chapterIndex.read(job)?.marks || []
+        const current=()=>activeChapter(marks,player.currentTime)
+        const update=()=>{
+          const mark=current()
+          skip.hidden=!mark
+          if(mark && skip.dataset.type!==mark.type){
+            skip.dataset.type=mark.type
+            skip.innerHTML=icon('next')+'Pular '+chapterName(mark.type).toLowerCase()
+          }
+        }
+        r.stopChapters=chapterIndex.subscribe(()=>{
+          marks=chapterIndex.read(job)?.marks || []
+          update()
+        })
+        player.addEventListener('timeupdate',update)
+        player.addEventListener('seeked',update)
+        skip.onclick=()=>{
+          const mark=current()
+          if(mark){
+            r.cue=null
+            player.currentTime=mark.end
+            update()
+          }
+        }
+      }
       player.onloadedmetadata = () => {
         player.currentTime = r.position
       }
@@ -2476,6 +2573,9 @@ function action(a, key, i) {
       break
     case 'work':
       manageWork(i)
+      break
+    case 'chapters':
+      chapterPanel(i)
       break
     case 'identify-work':
       if(Nagi.catalogue?.()===false){

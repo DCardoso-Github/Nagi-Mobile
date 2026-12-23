@@ -114,6 +114,8 @@ final class Drive {
     }
     Object run(String op,JSONObject p)throws Exception{
         switch(op){
+            case "episodeChapters":return EpisodeChapters.inspect(app,p);
+            case "skipTimes":return EpisodeChapters.lookup(app,p);
             case "clip":return AudioClip.create(app,p);
             case "status":return status();
             case "begin":
