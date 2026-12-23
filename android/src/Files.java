@@ -97,7 +97,9 @@ final class Files {
         if(type.isEmpty()||kind.equals("subtitle")!=type.equals("Legenda")||
            kind.equals("cover")&&!ext.matches("png|jpe?g|webp")||
            kind.equals("narration")&&!type.equals("Escuta"))throw new IOException();
-        String id=UUID.randomUUID().toString(),path="media/"+id+"."+ext;
+        String title=label.substring(0,Math.min(dot,240));
+        if(kind.equals("library"))title=new SeriesTitle(title,type).resolve(type,app.getSharedPreferences("picker",0).getBoolean("catalogue",true));
+        String id=UUID.randomUUID().toString(),path=Main.mediaName(current,title,ext);
         File tmp=new File(current,"import.part"),dst=new File(current,path);
         dst.getParentFile().mkdirs();
         long limit=Math.min(ext.matches("srt|vtt|txt")?24L<<20:Long.MAX_VALUE,Math.max(0,current.getUsableSpace()-(32L<<20)));
@@ -122,7 +124,7 @@ final class Files {
                     }else if(Main.images(check).isEmpty())throw new IOException();
                 }
             }
-            JSONObject row=new JSONObject().put("id",id).put("path",path).put("title",label.substring(0,Math.min(dot,240)))
+            JSONObject row=new JSONObject().put("id",id).put("path",path).put("title",title)
                 .put("kind",type).put("work",work).put("bytes",tmp.length()).put("changed",System.currentTimeMillis());
             if(!tmp.renameTo(dst))throw new IOException();
             return row;
@@ -138,7 +140,7 @@ final class Files {
     // Preserve independent mobile settings and originals across desktop collection replacements.
     void keepLibrary(JSONObject state,File stage)throws Exception{
         JSONObject saved=new JSONObject();
-        for(String key:new String[]{"prefs","decks","rich","fragments","edits","sampleEdits","attach","library","stars","marks","mastery","priorities","trash","hiddenDictionaries","paused"})
+        for(String key:new String[]{"prefs","decks","study","markedAt","rich","fragments","edits","sampleEdits","attach","library","stars","marks","mastery","priorities","trash","hiddenDictionaries","paused"})
             if(state.has(key))saved.put(key,state.get(key));
         JSONArray local=state.optJSONArray("library"),works=state.optJSONArray("works");
         Set<String> ids=new HashSet<>();
@@ -153,6 +155,15 @@ final class Files {
             if(ids.contains(row.optString("id")))resume.put(row);
         }
         saved.put("works",resume);
+        // Preserve media fetched on demand and attached to desktop cards.
+        for(String table:new String[]{"edits","sampleEdits"}){
+            JSONObject edits=state.optJSONObject(table);
+            if(edits==null)continue;
+            for(Iterator<String> keys=edits.keys();keys.hasNext();){
+                JSONObject row=edits.optJSONObject(keys.next());
+                if(row!=null)for(String key:new String[]{"word_audio","voice","image"})retain(stage,row.optString(key));
+            }
+        }
         JSONObject extra=state.optJSONObject("attach");
         if(extra!=null)for(Iterator<String> keys=extra.keys();keys.hasNext();){
             JSONObject row=extra.getJSONObject(keys.next());
@@ -165,7 +176,10 @@ final class Files {
     void retain(File stage,String path)throws Exception{
         if(!path.matches(Main.MEDIA))return;
         File source=new File(current,path),target=new File(stage,path);
-        if(source.isFile())android.system.Os.link(source.getPath(),target.getPath());
+        if(source.isFile()&&!target.exists()){
+            target.getParentFile().mkdirs();
+            android.system.Os.link(source.getPath(),target.getPath());
+        }
     }
     private static boolean allowed(String p){
         return p.matches(Main.MEDIA)||p.matches("nagi\\.json|journal|personal\\.sqlite|dictionary\\.sqlite|pronunciation\\.sqlite");

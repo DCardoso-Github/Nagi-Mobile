@@ -104,18 +104,16 @@ Escolha o tema claro, escuro ou automático. Ajuste o texto dos dicionários e p
 
 ## ☁️ Sincronização e transferência
 
-### Cartões e revisões pela nuvem
+### Estudo e biblioteca
 
-Em **Transferir**, conecte a pasta privada `Nagi-Sync` ou escolha **Configurar nova pasta** e selecione uma pasta vazia com esse nome. Use um local sincronizado pelo Google Drive ou OneDrive com acesso de leitura e gravação pelo seletor do Android. Toque em **Sincronizar agora** para trocar cartões, exemplos e respostas.
+Toque no ícone de nuvem e conecte a mesma conta usada no computador. A Nagi sincroniza cartões, etiquetas, preferências de revisão, progresso e histórico ao abrir. Use **Sincronizar agora** para atualizar a coleção a qualquer momento.
 
-### Arquivos, backup e conexão com o Desktop
-
-| Para levar ou atualizar | Como fazer |
+| Conteúdo | Onde encontrar |
 | --- | --- |
+| Dicionários, pronúncias e mídias dos cartões | Em **Nuvem**, escolha os arquivos que deseja enviar ou baixar. |
+| Livros, mangás, vídeos e audiolivros | Em **Rede local**, conecte o Android ao computador com o código gerado em **Configurações → Nuvem → Transferir obras**. |
+| Histórico de imersão | Abra a obra na biblioteca para consultar as sessões e a última posição, mesmo sem o arquivo no aparelho. |
 | Backup local | Em **Ferramentas**, salve uma cópia `.nagibak` com os dados e arquivos locais. Use **Restaurar backup** para recuperá-la. |
-| Baralhos, arquivos e mídias | Em **Revisar → Transferir dados** no computador, escolha **Enviar ao Android**. Conecte pela mesma rede com o código de uso único. |
-| Dicionários e banco de pronúncias | Selecione os recursos no computador ou use **Transferir → Abrir arquivo .nagi** para importar um pacote de recursos. |
-| Novos cartões, sessões e progresso | Selecione **Receber do Android** no computador e informe o novo código no aparelho. |
 
 <a id="primeiros"></a>
 
@@ -123,7 +121,7 @@ Em **Transferir**, conecte a pasta privada `Nagi-Sync` ou escolha **Configurar n
 
 1. [Baixe o APK](https://github.com/DCardoso-Github/Nagi-Mobile/releases/latest) no celular ou tablet com Android 8 ou superior e confirme a instalação.
 2. Comece por **Adicionar obra**, **Criar cartão** ou **Estudar JLPT**. No celular, o menu **Mais** reúne as ferramentas e os dados da coleção.
-3. Em **Transferir → Atualizações**, ative o download automático e confirme a instalação quando a próxima versão estiver disponível.
+3. Em **Sincronização → Atualizações**, ative o download automático e confirme a instalação quando a próxima versão estiver disponível.
 
 ---
 

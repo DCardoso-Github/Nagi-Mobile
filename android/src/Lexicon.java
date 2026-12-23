@@ -119,6 +119,37 @@ String levels(){
         }catch(Exception ignored){}
         return rows.toString();
     }
+    // Cloud preferences take precedence over a transferred bundle and the desktop defaults.
+    private List<String> order(){
+        ArrayList<String> names=new ArrayList<>();
+        try{
+            JSONArray live=new JSONObject(app.readState("drive-order")).optJSONArray("order");
+            if(live!=null)for(int i=0;i<live.length();i++)names.add(live.getString(i));
+        }catch(Exception ignored){}
+        if(names.isEmpty()&&new File(app.current,"dictionary.sqlite").isFile())
+            try(SQLiteDatabase db=Main.resource(new File(app.current,"dictionary.sqlite"));
+                Cursor c=db.rawQuery("SELECT title FROM preferences ORDER BY priority,title",null)){
+                while(c.moveToNext())names.add(c.getString(0));
+            }catch(Exception legacy){}
+        if(names.isEmpty())try(InputStream in=app.getAssets().open("dictionaries.json")){
+            ByteArrayOutputStream buf=new ByteArrayOutputStream();Files.copy(in,buf,1<<20);
+            JSONArray pref=new JSONArray(buf.toString("UTF-8"));
+            for(int i=0;i<pref.length();i++)names.add(pref.getJSONObject(i).getString("title"));
+        }catch(Exception ignored){}
+        return names;
+    }
+    private static int rank(List<String> order,String title){
+        int index=order.indexOf(title);return index<0?Integer.MAX_VALUE:index;
+    }
+    private static JSONArray sorted(JSONArray rows,List<String> order,String q){
+        List<JSONObject> items=new ArrayList<>();
+        for(int i=0;i<rows.length();i++)items.add(rows.optJSONObject(i));
+        String key=q.isEmpty()?"title":"source";
+        items.sort(Comparator.comparingInt((JSONObject a)->q.equals(a.optString("term"))?0:1)
+            .thenComparingInt(a->rank(order,a.optString(key))).thenComparing(a->a.optString(key))
+            .thenComparingInt(a->-a.optInt("score")));
+        return new JSONArray(q.isEmpty()?items:items.subList(0,Math.min(60,items.size())));
+    }
     String list(){
         JSONArray rows=new JSONArray();
         if(file().exists())try(SQLiteDatabase db=Main.resource(file());
@@ -130,15 +161,15 @@ String levels(){
           Cursor c=db.rawQuery("SELECT title,entries FROM packages ORDER BY title",null)){
             while(c.moveToNext())rows.put(new JSONObject().put("title",c.getString(0)).put("count",c.getInt(1)));
         }catch(Exception ignored){}
-        return rows.toString();
+        return sorted(rows,order(),"").toString();
     }
     static void find(SQLiteDatabase db,JSONArray rows,String q,Set<String> hidden)throws Exception{
         if(db==null)return;
-        try(Cursor c=db.rawQuery("SELECT term,reading,definition,dict FROM terms WHERE term=? OR reading=? ORDER BY score DESC LIMIT 300",new String[]{q,q})){
-            while(c.moveToNext()&&rows.length()<60){
+        try(Cursor c=db.rawQuery("SELECT term,reading,definition,dict,score FROM terms WHERE term=? OR reading=?",new String[]{q,q})){
+            while(c.moveToNext()){
                 if(hidden.contains(c.getString(3)))continue;
                 rows.put(new JSONObject().put("term",c.getString(0)).put("reading",c.getString(1))
-                    .put("definition",c.getString(2)).put("source",c.getString(3)).put("target",q));
+                    .put("definition",c.getString(2)).put("source",c.getString(3)).put("target",q).put("score",c.getInt(4)));
             }
         }
     }
@@ -153,7 +184,7 @@ String levels(){
             while(!part.isEmpty()){
                 JSONArray found=new JSONArray();
                 find(personal,found,part,hidden);find(app.dict,found,part,hidden);
-                if(found.length()>0)return found.toString();
+                if(found.length()>0)return sorted(found,order(),part).toString();
                 part=part.substring(0,part.offsetByCodePoints(part.length(),-1));
             }
         }catch(Exception ignored){}

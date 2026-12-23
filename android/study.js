@@ -17,7 +17,8 @@ export const defaults = {
   order: 'Revisões primeiro',
   front: 'Frase',
   auto: true,
-  grades: 'Quatro',
+  grades: 'Dois',
+  retry: 1, maximum: 36500, cooldown: 30,
   retention: 90,
   tts: true,
   rate: 1,
@@ -41,7 +42,7 @@ export const defaults = {
   spread: false,
   gap: 6,
   tap: true,
-  priority: 'Vencimento',
+  priority: 'Risco de esquecimento',
   dictSize: 17,
   subtitleSize: 23,
   normalize: true,
@@ -176,7 +177,7 @@ export function groups(cards, disabled, log, reviews, now = Date.now()) {
   return [...decks].sort(([a], [b]) => a.localeCompare(b))
 }
 export function schedule(c, prev, p, grade, now) {
-  const fs = fsrs({ request_retention: p.retention / 100, enable_fuzz: false })
+  const fs = fsrs({ request_retention: p.retention / 100, enable_fuzz: false, maximum_interval: p.maximum, enable_short_term: false })
   let state = createEmptyCard(new Date(now))
   if (prev && Date.parse(prev.last_review) >= (c.last_review || 0)) state = prev
   else if (c.last_review && c.stability > 0 && c.difficulty > 0) {
@@ -190,5 +191,7 @@ export function schedule(c, prev, p, grade, now) {
       scheduled_days: Math.max(0, Math.round((c.due - c.last_review) / 86400000)),
     })
   }
-  return fs.next(state, new Date(now), grade).card
+  const next=fs.next(state, new Date(now), grade).card
+  if(grade===1){next.scheduled_days=0;next.due=new Date(now+p.retry*60000)}
+  return next
 }

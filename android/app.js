@@ -1,3 +1,22 @@
+import {activity} from './activity.js'
+import {restoreStudy,recordStudy} from './studySync.js'
+import * as drive from './account.js'
+let launched=false, syncView='cloud'
+async function runDrive(op,index){
+  return drive.run(op,index,{
+    db,get log(){return log},save:()=>store(false),notify,
+    refresh(){
+      if(!locked&&$('#shade').hidden&&['home','sync','library','review'].includes(page)&&!$('#query')?.value)go(page)
+      else pending()
+    }
+  })
+}
+window.networkProgress=(sent,total)=>{
+  const bar=$('#lan-progress')
+  if(bar&&total>0){bar.hidden=false;bar.value=sent*100/total}
+  const node=$('#status')
+  if(node)node.textContent=sent===total?'Conferindo arquivos…':'Transferindo · '+Math.floor(100*sent/total)+'% de '+Math.ceil(total/1048576)+' MB'
+}
 import { changes, combine } from './sync.js'
 import { unzipSync, strFromU8 } from 'fflate'
 const $ = (q) => document.querySelector(q)
@@ -8,9 +27,10 @@ const uid = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
 const num = (n) => Number(n).toLocaleString('pt-BR')
 const fmt = (s) => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0')
-const asset = (s) => (/^media\/[\w-]+\.[a-zA-Z0-9]{1,6}$/.test(s) ? s : '')
+const asset = (s) => (/^media\/[\p{L}\p{M}\p{N}_-]+\.[a-zA-Z0-9]{1,6}$/u.test(s) ? s : '')
 let allCards = [],
   shelf = [],
+  consumption = [],
   reviews = [],
   stats,
   selectedDeck,
@@ -53,6 +73,7 @@ function applyPrefs() {
   const p = log.prefs,
     root = document.documentElement
   root.dataset.theme = p.theme
+  Nagi.systemBars?.(dark())
   root.classList.toggle('compact', !!p.compact)
   root.style.setProperty('--ja', p.font === 'Com serifa' ? 'serif' : 'sans-serif')
   root.style.setProperty('--dictionary-size', p.dictSize + 'px')
@@ -93,7 +114,7 @@ function pending() {
     icon(Nagi.updateReady?.() ? 'download' : 'sync') +
     (Nagi.updateReady?.()
       ? 'Atualizar'
-      : log.dirty
+      : drive.running() ? 'Sincronizando' : drive.account() ? 'Nuvem' : log.dirty
         ? 'Envio pendente'
         : Nagi.connected?.()
           ? 'Nuvem'
@@ -121,6 +142,7 @@ function init() {
     'attach',
     'paused',
     'marks',
+    'markedAt',
     'mastery',
     'priorities',
     'sampleEdits',
@@ -132,7 +154,8 @@ function init() {
   log.library ??= []
   log.hiddenDictionaries ??= []
   applyPrefs()
-  const cloud = JSON.parse(Nagi.cloudData?.() || '[]')
+  const cloud = [...JSON.parse(Nagi.cloudData?.() || '[]'), ...drive.drivePeers()]
+  restoreStudy(log,db,cloud)
   const merged = combine(db, log, cloud)
   allCards = merged.cards.map((c) => ({ ...c, ...log.edits[c.id] }))
   cards = allCards.filter((c) => !log.trash[c.id])
@@ -142,22 +165,19 @@ function init() {
     if (paused) disabled.add(id)
     else disabled.delete(id)
   reviews = unique([...db.reviews, ...cloud.flatMap((x) => x.reviews || []), ...log.reviews])
-  stats = daily({ sessions: unique([...db.sessions, ...log.sessions]), reviews })
-  sourceTitles = new Map()
-  for (const source of [...cloud.flatMap((peer) => peer.works || []), ...log.works, ...db.works]) {
-    if (typeof source?.title === 'string' && source.title.trim()) sourceTitles.set(source.id, source.title)
-  }
-  shelf = unique([...db.works, ...log.library])
-    .filter((w) => asset(w.path))
-    .map((w) => ({ ...w }))
-  for (const record of log.works) {
-    const w = shelf.find((x) => x.id === record.id)
-    if (w) Object.assign(w, { position: record.position, progress: record.progress, changed: record.changed })
-  }
-  for (const w of shelf) {
-    Object.assign(w, log.attach[w.id])
-    sourceTitles.set(w.id, w.title)
-  }
+  const history=activity(db,{...log,trash:{}},cloud)
+  consumption = history.sessions
+  stats = daily({sessions:consumption,reviews})
+  sourceTitles=new Map(history.works.map(w=>[w.id,w.title]))
+  const local=new Map([...db.works,...log.library].filter(w=>asset(w.path)).map(w=>[w.id,w]))
+  shelf=history.works.filter(w=>w.kind!=='Estudo'&&(local.has(w.id)||cloud.some(p=>p.works?.some(a=>a.id===w.id)))).map(w=>{
+    const file=local.get(w.id),attachments=log.attach[w.id]||{}
+    if(w.marks&&w.marksAt>(log.markedAt[w.id]||0)){
+      log.marks[w.id]=w.marks.map(({pos,label})=>({position:pos,label}))
+      log.markedAt[w.id]=w.marksAt
+    }
+    return {...file,...attachments,...w,path:file?.path||'',remote:!file}
+  })
   works = openShelf().sort(byRecent)
   pending()
 }
@@ -169,13 +189,26 @@ async function boot() {
     db = await (await fetch('nagi.json', { cache: 'no-store' })).json()
     init()
     go('home')
+    if(!launched&&drive.account()){launched=true;void runDrive('drive-sync')}
   } catch (e) {
     $('#app').textContent = 'Não foi possível abrir a coleção. ' + e.message
   }
 }
-function delta() {
+function delta(selected = []) {
   const data = { format: 'nagi/1', delta: true }
   for (const k of tables) data[k] = log[k].filter((r) => !r._sent)
+  data.tags=data.cards.filter(c=>c.labels).map(({id,labels})=>({card:id,labels}))
+  data.card_format=data.cards.filter(c=>c.rich).map(({id,rich})=>({card:id,definition:rich,memo:''}))
+  data.study=log.study
+  data.lanWorks=selected.map(w=>w.id)
+  if(selected.length){
+    const ids=new Set(data.lanWorks)
+    const narration=new Map((db.narration||[]).map(t=>[t.work,t.path]))
+    data.narration=selected.map(w=>({work:w.id,path:asset(w.narration)||asset(narration.get(w.id))})).filter(t=>t.path)
+    data.works=data.works.filter(w=>!ids.has(w.id)).concat(selected.map(w=>({
+      ...workRecord(w),path:asset(w.path),cover:asset(w.cover)||asset(db.identifications?.find(x=>x.work===w.id)?.cover),subtitle:asset(w.subtitle)
+    })))
+  }
   return JSON.stringify(data)
 }
 function screen(key, html) {
@@ -200,7 +233,28 @@ function screen(key, html) {
   $('#app').innerHTML = '<div class="stack">' + html + '</div>'
   window.scrollTo(0, 0)
 }
+let audioRequest=0
+// Only fetch a cloud recording on an explicit tap. Changing cards cancels playback.
+async function listenTo(row,word){
+  if(!row)return
+  stopAudio()
+  const request=audioRequest
+  const local=()=>word?asset(row.word_audio)||asset(log.edits[row.id]?.word_audio):
+    asset(row.voice)||asset(log.sampleEdits[row.id]?.voice)||log.fragments[row.id]
+  const key=(word?'word:':'voice:')+row.id
+  if(!local()&&drive.account()&&drive.catalog().some(a=>a.slot+':'+a.id===key)){
+    if(drive.running())return notify('Aguarde a sincronização para baixar o áudio.')
+    notify('Baixando áudio…')
+    const result=await runDrive('drive-audio',key)
+    if(request!==audioRequest||!result)return
+    $('#toast').hidden=true
+  }
+  const voice=local()||(word&&recording(row))
+  if(voice)speak([voice])
+  else say(word?row.reading||row.term:row.sentence)
+}
 function stopAudio() {
+  audioRequest++
   Nagi.silence?.()
   if (audio) {
     audio.onended = audio.onerror = null
@@ -261,34 +315,34 @@ function go(key) {
   if (key === 'review') return decks()
   if (key === 'library') return library()
   if (key === 'dict') return dictionary()
+  const onLan=syncView==='lan'
+  const net=works.filter(w=>!w.remote&&asset(w.path))
+  const section=(id,heading,caption)=>'<div class="sync-info">'+icon(id)+'<div><b>'+heading+'</b><small>'+caption+'</small></div></div>'
+  const metrics=[['cards','Cartões',cards.length],['review','Revisões',reviews.length],['library','Obras',works.length]]
   screen(
     'sync',
-    title('sync', 'Transferir') +
-      '<div class="split stack"><div class="stack"><section class="box stack"><div class="eyebrow">Nuvem</div><h2>Cartões e revisões</h2>' +
-      (Nagi.connected?.()
-        ? '<p class="hint">Pasta Nagi-Sync conectada. Sincronize depois de estudar para compartilhar cartões, exemplos e respostas.</p>' +
-          btn('cloud-sync', icon('sync') + ' Sincronizar agora', 'primary') +
-          btn('cloud-off', 'Desconectar pasta')
-        : '<p class="hint">Selecione a pasta privada Nagi-Sync no armazenamento compartilhado. Use uma pasta disponível para leitura e gravação no aparelho.</p>' +
-          btn('cloud-pick', 'Conectar pasta', 'sub') +
-          btn('cloud-new', 'Configurar nova pasta', 'link')) +
-      '</section><div class="box stack"><div class="eyebrow">Computador e Android</div><h2>Conexão pela rede local</h2><p class="hint">No computador, abra Revisar → Transferir dados. Escolha enviar ou receber e use o código exibido.</p><label>Endereço<input id="address" placeholder="192.168.1.12:52120" autocomplete="off"></label><label>Código de uso único<input id="code" placeholder="Cole aqui a conexão" autocomplete="off" autocapitalize="none" spellcheck="false"></label>' +
+    title('sync', 'Sincronização') +
+    '<div class="sync-modes">'+btn('sync-cloud',icon('sync')+'Nuvem',onLan?'':'on')+btn('sync-lan',icon('wifi')+'Rede local',onLan?'on':'')+'</div>' +
+    '<div class="sync-metrics">'+metrics.map(([id,label,n])=>'<div>'+icon(id)+'<strong>'+num(n)+'</strong><small>'+label+'</small></div>').join('')+'</div>'+
+    '<div class="split stack"><div class="stack">'+
+    (!onLan?'<section class="box stack sync-account">'+drive.panel(shelf,cards,examples)+'</section>':
+      '<section class="box stack sync-account"><div class="eyebrow">Computador e Android</div><h2>Conectar pela rede local</h2><p class="hint">Na mesma rede Wi-Fi, abra Nuvem no computador e escolha Transferir obras. Cole a conexão ou digite os dois campos.</p>'+
+      '<label>Endereço<input id="address" placeholder="192.168.1.12:52120" autocomplete="off"></label><label>Código de uso único<input id="code" placeholder="Cole aqui a conexão" autocomplete="off" autocapitalize="none" spellcheck="false"></label>'+
       btn('connect', 'Conectar', 'primary') +
-      '<p role="status" id="status" class="hint"></p></div></div><div class="stack"><div class="box stack"><h2>Minha coleção</h2><p>' +
-      num(cards.length) +
-      (cards.length === 1 ? ' cartão · ' : ' cartões · ') +
-      works.length +
-      (works.length === 1 ? ' obra' : ' obras') +
-      '</p><small>' +
-      (Nagi.hasDictionary() ? 'Dicionários disponíveis offline' : 'Nenhum dicionário transferido') +
-      (Nagi.hasVoice?.() ? ' · Pronúncias disponíveis' : '') +
-      '</small><p class="hint">' +
-      (log.dirty
-        ? 'Envie primeiro as alterações pela rede local para substituir a coleção. Você pode instalar um pacote de recursos a qualquer momento.'
-        : 'Um novo pacote substitui a seleção deste aparelho. Os dicionários permanecem até você enviar outros.') +
-      '</p>' +
+      '<progress hidden id="lan-progress" max="100"></progress><p role="status" id="status" class="hint"></p></section>')+
+      '</div><div class="stack">'+
+      (!onLan?'<section class="box stack"><h2>Automático ao abrir</h2>'+
+        section('cards','Estudo','Cartões, etiquetas, agendamento e histórico de revisões.')+
+        section('library','Biblioteca','Metadados, posição, marcadores e tempo de imersão, mesmo sem o arquivo.')+
+        '<div class="sync-section">Sob demanda</div>'+
+        section('Escuta','Dicionários e mídias','Pronúncias, áudios e imagens dos cartões.')+
+        btn('sync-lan',icon('wifi')+'Transferir obras pela rede local'+icon('next'),'sub')+'</section>':
+        '<section class="box stack"><h2>Enviar ao computador</h2><small>Marque as obras antes de conectar. O computador deve estar em Receber do Android.</small>'+
+        (net.length?'<label class="lan-search"><input type="search" id="net-query" placeholder="Buscar obra" aria-label="Buscar obra para enviar"></label><div class="net-list">'+net.map((w,i)=>
+          '<label><input type="checkbox" class="net-work" value="'+i+'"><span lang="ja">'+esc(w.title)+'<small>'+esc(w.kind)+(w.bytes?' · '+Math.ceil(w.bytes/1048576)+' MB':'')+'</small></span></label>').join('')+'</div><small id="net-count">Nenhuma obra selecionada</small>':'<p class="hint">Nenhum arquivo de obra neste aparelho.</p>')+
+        '<small>As revisões e os cartões pendentes acompanham o envio. Ao receber apenas obras, sua coleção é preservada.</small>'+
       btn('file', 'Abrir arquivo .nagi', 'sub') +
-      '</div><section class="box stack"><div class="eyebrow">Nagi Mobile ' +
+      '</section>')+'<section class="box stack"><div class="eyebrow">Nagi Mobile ' +
       esc(Nagi.version?.()) +
       '</div><h2>Atualizações</h2><label class="auto"><input type="checkbox" id="auto-update" ' +
       (Nagi.automatic?.() ? 'checked' : '') +
@@ -298,6 +352,14 @@ function go(key) {
   )
   window.updateStatus()
   $('#auto-update').onchange = (e) => Nagi.toggleAutomatic(e.target.checked)
+  if(!onLan)return
+  $('#app')._network=net
+  if($('#net-query')){
+    $('#net-query').oninput=e=>{
+      for(const label of document.querySelectorAll('.net-list label'))label.hidden=!label.textContent.toLowerCase().includes(e.target.value.trim().toLowerCase())
+    }
+    $('.net-list').onchange=()=>{$('#net-count').textContent=document.querySelectorAll('.net-work:checked').length+' de '+net.length+' selecionadas'}
+  }
   $('#code').oninput = () => {
     const parts = $('#code').value.trim().split(/\s+/)
     if (parts.length === 2) {
@@ -308,6 +370,7 @@ function go(key) {
 }
 window.failed = (s) => {
   locked = false
+  syncView='lan'
   go('sync')
   $('#status').textContent = s || 'Confira a conexão e tente outra vez.'
 }
@@ -317,12 +380,13 @@ window.complete = async (s) => {
   notify(s)
 }
 function connect() {
+  if(drive.running())return notify('Aguarde a sincronização em andamento.')
   const code = $('#address').value.trim() + ' ' + $('#code').value.trim()
   if (!code.trim()) return notify('Informe a conexão mostrada no computador.')
   locked = true
   $('#status').textContent = 'Transferindo… Mantenha o aplicativo aberto.'
   document.querySelectorAll('button').forEach((b) => (b.disabled = true))
-  Nagi.connect(code, delta())
+  Nagi.connect(code, delta([...document.querySelectorAll('.net-work:checked')].map(el=>$('#app')._network[Number(el.value)])))
 }
 function decks() {
   const items = getGroups()
@@ -467,7 +531,7 @@ function cleanRich(html) {
 }
 function displayDefinition(c) {
   const rich = log.rich[c.id]
-  return rich && rich.plain === c.definition ? cleanRich(rich.html) : definition(c.definition)
+  return rich && rich.plain === c.definition ? cleanRich(rich.html) : c.rich && cleanRich(c.rich).trim() || definition(c.definition)
 }
 function fillDefinition(text, card) {
   const el = $('#definition')
@@ -541,9 +605,6 @@ function question(answer = false, step = 0) {
         '</div>'
       : ''
   const translation = ex && db.anki_context?.find((x) => x.example === ex.id)?.translation
-  const showAudio =
-    answer &&
-    (log.prefs.tts || asset(c.word_audio) || asset(ex?.voice) || log.fragments[ex?.id] || Nagi.hasVoice?.())
   const origin = ex && sourceTitles.get(ex.work)
   const image = answer && asset(ex?.image)
   const label =
@@ -552,8 +613,8 @@ function question(answer = false, step = 0) {
         (answer && c.reading && c.reading !== c.term ? '<b>' + esc(c.reading) + '</b>' : '') +
         '<div class="term">' +
         esc(!answer && p.front === 'Leitura' ? c.reading || c.term : c.term) +
+        (answer ? tool('listen-card','sound','Ouvir palavra',cards.findIndex(x=>x.id===c.id)) : '') +
         '</div>' +
-        (showAudio ? btn('audio', icon('sound') + ' Ouvir', 'listen') : '') +
         '</div>'
       : ''
   const content =
@@ -563,7 +624,7 @@ function question(answer = false, step = 0) {
     label +
     (image ? '<img src="' + image + '" alt="Cena da obra">' : '') +
     '</div>' +
-    (sentence && (answer || p.front === 'Frase') ? '<div lang="ja" class="jp">' + sentence + '</div>' : '') +
+    (sentence && (answer || p.front === 'Frase') ? '<div lang="ja" class="jp">' + sentence + (answer ? tool('listen-example','sound','Ouvir frase', examples.indexOf(ex)) : '') + '</div>' : '') +
     (answer && translation ? '<small>' + esc(translation) + '</small>' : '') +
     (answer && origin ? '<small class="origin">' + esc(origin) + '</small>' : '') +
     more +
@@ -607,8 +668,8 @@ function question(answer = false, step = 0) {
   if (answer && p.auto && !step) playCard(c, ex)
 }
 function home() {
-  const w = works.find((w) => w.status === 'Em andamento') || works[0]
-  const active = works.filter((item) => item !== w && item.status === 'Em andamento').slice(0, 4)
+  const w = works.find((w) => !w.remote&&w.status === 'Em andamento') || works.find(w=>!w.remote)
+  const active = works.filter((item) => !item.remote && item !== w && item.status === 'Em andamento').slice(0, 4)
   const heading = title('home', 'Início', addWork())
   const due = dueCount()
   const hero = w
@@ -738,9 +799,9 @@ function library() {
             (log.stars[w.id] ? '★ ' : '') +
             esc(w.kind) +
             '</small>' +
-            tool('work', 'more', 'Gerenciar ' + w.title, i) +
+            (w.remote?tool('sync-lan','wifi','Transferir pela rede local',i):tool('work', 'more', 'Gerenciar ' + w.title, i)) +
             '</div><small>' +
-            esc(w.status === 'Concluída' ? w.status : w.progress) +
+            esc([w.remote?'Sem arquivo local':'',w.status === 'Concluída' ? w.status : w.progress].filter(Boolean).join(' · ')) +
             '</small></article>'
           )
         })
@@ -749,11 +810,33 @@ function library() {
   $('#query').oninput = $('#order').onchange = $('#kind').onchange = draw
   draw()
 }
+function activitySummary(w) {
+  const rows=consumption.filter(s=>s.work===w.id).sort((a,b)=>b.stamp-a.stamp)
+  const sum=key=>rows.reduce((n,s)=>n+s[key],0)
+  const duration=seconds=>seconds<60?seconds+' s':(seconds>=3600?Math.floor(seconds/3600)+' h ':'')+Math.floor(seconds/60%60)+' min'
+  const local=w.details?.identity?.local||{}, result=w.details?.identity?.result||{}
+  const tracking=w.details?.tracking
+  const info=[w.kind,local.author||result.author,local.year||result.year,w.status,w.progress].filter(Boolean)
+  const metrics=[['Sessões',num(rows.length)],['Imersão',duration(sum('seconds'))]]
+  if(sum('listening'))metrics.push(['Escuta',duration(sum('listening'))])
+  if(sum('pages'))metrics.push(['Páginas',num(sum('pages'))])
+  if(sum('chars'))metrics.push(['Caracteres',num(sum('chars'))])
+  if(w.marks?.length)metrics.push(['Marcadores',num(w.marks.length)])
+  const synopsis=result.synopsis||result.description
+  return '<section class="work-history"><strong lang="ja">'+esc(w.title)+'</strong><small>'+esc(info.join(' · '))+'</small>'+
+    (tracking?.total?'<small>'+esc([tracking.units||0,'de',tracking.total,tracking.unit].join(' '))+'</small>':'')+
+    '<div class="work-totals">'+metrics.map(([name,value])=>'<div><b>'+esc(value)+'</b><small>'+name+'</small></div>').join('')+'</div>'+
+    (typeof synopsis==='string'&&synopsis?'<details><summary>Sinopse</summary><p>'+esc(synopsis)+'</p></details>':'')+
+    (tracking?.notes?'<details><summary>Notas</summary><p>'+esc(tracking.notes)+'</p></details>':'')+
+    (rows.length?'<details><summary>Histórico recente</summary>'+rows.slice(0,10).map(r=>
+      '<div class="row"><small>'+esc(new Date(r.stamp).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'}))+'</small><b>'+duration(r.seconds)+'</b></div>').join('')+'</details>':'')+
+    '</section>'
+}
 function manageWork(i) {
   const w = works[i]
   sheet(
     'Detalhes da obra',
-    '<label>Título<input id="work-title" value="' +
+    activitySummary(w) + '<label>Título<input id="work-title" value="' +
       esc(w.title) +
       '" maxlength="240"></label>' +
       select(
@@ -795,6 +878,7 @@ window.filesDone = (kind, data, message) => {
     }
     store(false)
     go('library')
+    if(drive.account())void runDrive('drive-sync')
   } else if (['subtitle', 'narration', 'cover'].includes(kind)) {
     for (const row of rows) (log.attach[row.work] ??= {})[kind] = row.path
     store(false)
@@ -894,6 +978,7 @@ function importCards() {
       reading,
       deck,
       definition,
+      labels:'',
       sense: 'android:' + id,
       kind: 'term',
       mastery: '',
@@ -1065,39 +1150,23 @@ function pager(total, offset, single, many) {
 function cardDetails(i) {
   const c = cards[i],
     samples = examples.filter((e) => e.card === c.id)
+  const image=asset(samples[0]?.image)
+  const history=reviews.filter(r=>r.card===c.id).sort((a,b)=>b.stamp-a.stamp)
   sheet(
-    c.term,
-    '<div class="row"><b lang="ja">' +
-      esc(c.reading) +
-      '</b>' +
-      btn('listen-card', icon('sound') + 'Ouvir', 'sub', i) +
-      '</div>' +
-      '<div class="meaning"><span class="dictionary">' +
-      esc(c.source || c.deck) +
-      '</span>' +
-      displayDefinition(c) +
-      '</div>' +
-      samples
-        .map(
-          (e, j) =>
-            '<div class="line">' +
-            (asset(e.image) ? '<img class="preview" src="' + e.image + '">' : '') +
-            '<p class="jp" lang="ja">' +
-            highlight(e.sentence, e.target, e.offset16) +
-            '</p><div class="row"><small>' +
-            esc(e.work !== mobileSource.id ? sourceTitles.get(e.work) : '') +
-            '</small>' +
-            tool('listen-example', 'sound', 'Ouvir frase', examples.indexOf(e)) +
-            '</div></div>',
-        )
-        .join('') +
-      '<small>' +
-      esc(c.deck) +
-      ' · ' +
-      (c.reps || 0) +
-      ' revisões' +
-      (c.due ? ' · Próxima em ' + new Date(c.due).toLocaleDateString('pt-BR') : '') +
-      '</small>' +
+    'Prévia do cartão',
+    '<div class="revealed stack card-preview"><small>'+esc(c.deck)+'</small>'+
+    '<div class="context'+(image?' illustrated':'')+'"><div class="headword" lang="ja"><b>'+
+    esc(c.reading===c.term?'':c.reading)+'</b><div class="term">'+esc(c.term)+tool('listen-card','sound','Ouvir palavra',i)+
+    '</div></div>'+(image?'<img alt="Cena da obra" src="'+image+'">':'')+'</div>'+
+    samples.map((e,j)=>(j&&asset(e.image)?'<img class="preview" src="'+asset(e.image)+'" alt="Exemplo">':'')+
+      '<div class="jp" lang="ja">'+highlight(e.sentence,e.target,e.offset16)+tool('listen-example','sound','Ouvir frase',examples.indexOf(e))+'</div>'+
+      (e.work!==mobileSource.id?'<small class="origin">'+esc(sourceTitles.get(e.work)||'')+'</small>':'')).join('')+
+    '<div class="meaning line"><span class="dictionary">'+esc(c.source||c.deck)+'</span><div lang="ja">'+displayDefinition(c)+'</div></div>'+
+    (c.labels?'<small>'+esc(c.labels)+'</small>':'')+'</div>'+
+    '<details class="history"><summary>Histórico · '+num(history.length)+'</summary>'+
+    (c.due?'<p>Próxima revisão · '+new Date(c.due).toLocaleString('pt-BR')+'</p>':'')+
+    history.map(r=>'<div class="row line"><small>'+new Date(r.stamp).toLocaleString('pt-BR')+'</small><b>'+esc(['','Errei','Difícil','Bom','Fácil'][r.grade])+'</b><small>'+num(Math.round(r.duration/100)/10)+' s</small></div>').join('')+
+    '</details>'+
       btn('edit-card', icon('edit') + 'Editar cartão', 'primary', i) +
       '<div class="filters">' +
       btn('suspend', disabled.has(c.id) ? 'Reativar' : 'Suspender', 'sub', i) +
@@ -1472,7 +1541,8 @@ function dialog(query = '', only = false, edit, lesson) {
         '</div><label>Tipo<select id="card-kind"><option value="term">Vocabulário</option><option value="grammar">Gramática</option></select></label><label>Baralho<select id="deck">' +
         folders.map((d) => '<option>' + esc(d) + '</option>').join('') +
         '</select></label>' +
-        (fragment
+        '<label>Etiquetas<input id="card-tags" value="'+esc(edit?.labels||'')+'" placeholder="Separadas por espaço"></label>'+
+        (fragment && !edit
           ? '<label class="auto"><input type="checkbox" checked id="with-clip">Ouvir trecho da mídia na revisão</label><div class="filters"><label>Início (s)<input id="clip-start" type="number" min="0" step=".01" value="' +
             fragment.start.toFixed(2) +
             '"></label><label>Fim (s)<input id="clip-end" type="number" min="0" step=".01" value="' +
@@ -1564,11 +1634,20 @@ function setupCrop() {
     start = null
   }
 }
-function saveCard() {
+let saving=false
+async function saveCard() {
+  if(saving)return
+  saving=true
+  const button=$('#popup [data-action="save"]')
+  button.disabled=true
+  try {await persistCard()} catch(e){notify(e.message||'Não foi possível gravar o cartão.')} finally {saving=false;button.disabled=false}
+}
+async function persistCard() {
   const value = (id) => $('#' + id).value.trim()
   const term = value('term'),
     reading = value('reading') || term,
     deck = value('deck'),
+    labels = value('card-tags'),
     definition = ($('#definition')._changed ? $('#definition').innerText : $('#definition')._original).trim(),
     kind = value('card-kind'),
     sentence = value('sentence') || term,
@@ -1583,6 +1662,7 @@ function saveCard() {
     const c = cards.find((c) => c.id === editId),
       e = examples.find((e) => e.card === editId)
     const updates = {
+      labels,
       term,
       reading,
       deck,
@@ -1593,12 +1673,13 @@ function saveCard() {
         (definition === c.definition ? c.source : 'Android'),
     }
     saveFormat(c.id, definition)
-    log.edits[c.id] = updates
+    updates.rich=log.rich[c.id]?.html || (c.definition===definition?c.rich:'') || ''
+    log.edits[c.id] = {...log.edits[c.id],...updates}
     const local = log.cards.find((x) => x.id === c.id)
     if (local) Object.assign(local, updates)
     if (e) {
       const props = { sentence, target, offset16: sentence.indexOf(target) }
-      log.sampleEdits[e.id] = props
+      log.sampleEdits[e.id] = {...log.sampleEdits[e.id],...props}
       const original = log.examples.find((x) => x.id === e.id)
       if (original) Object.assign(original, props)
     } else {
@@ -1623,15 +1704,19 @@ function saveCard() {
     }
     return
   }
+  const pos = (reader?.position || 0) + ($('.page.second.selected') ? 1 : 0)
+  let c=cards.find(x=>x.deck===deck && x.term===term && x.reading===reading && x.definition===definition && x.kind===kind)
+  if(c && examples.some(e=>e.card===c.id && e.sentence===sentence && e.work===w.id && e.pos===pos))
+    return notify('Este exemplo já existe.')
+  const mediaTitle=term+'_'+reading
+  let voice=''
+  if(clip){
+    const panel=$('#popup #term')
+    voice=await drive.native('clip',{...clip,title:mediaTitle+'_Frase_'+w.title})
+    if(!asset(voice))throw Error('Falha ao salvar o áudio. Confira o recorte.')
+    if(!panel.isConnected)return
+  }
   if (!reader && !log.works.some((x) => x.id === w.id)) log.works.push({ ...w })
-  let c = cards.find(
-    (x) =>
-      x.deck === deck &&
-      x.term === term &&
-      x.reading === reading &&
-      x.definition === definition &&
-      x.kind === kind,
-  )
   if (!c) {
     const id = uid()
     c = {
@@ -1640,6 +1725,7 @@ function saveCard() {
       reading,
       deck,
       definition,
+      labels,
       sense: 'android:' + id,
       kind,
       mastery: '',
@@ -1657,10 +1743,7 @@ function saveCard() {
     cards.push(c)
     log.cards.push(c)
   }
-  const pos = (reader?.position || 0) + ($('.page.second.selected') ? 1 : 0)
-  if (examples.some((e) => e.card === c.id && e.sentence === sentence && e.work === w.id && e.pos === pos))
-    return notify('Este exemplo já existe.')
-  let image = ''
+  let image = '', captureFailed=false
   try {
     const src = $('video') || $('.page.selected') || $('.page')
     if (src) {
@@ -1668,15 +1751,21 @@ function saveCard() {
         width = src.videoWidth || src.naturalWidth,
         height = src.videoHeight || src.naturalHeight
       const [x, y, w, h] = $('#crop')?._rect || [0, 0, width, height]
-      const scale = Math.min(1, 1100 / Math.max(w, h))
+      const scale = Math.min(1, 1600 / Math.max(w, h))
       canvas.width = w * scale
       canvas.height = h * scale
       if (w && h) {
-        canvas.getContext('2d').drawImage(src, x, y, w, h, 0, 0, canvas.width, canvas.height)
-        image = Nagi.snapshot(canvas.toDataURL('image/jpeg', 0.82).split(',')[1])
+        const ctx=canvas.getContext('2d')
+        ctx.imageSmoothingQuality='high'
+        ctx.drawImage(src, x, y, w, h, 0, 0, canvas.width, canvas.height)
+        for (const quality of [.91,.86,.8,.74]){
+          const data=canvas.toDataURL('image/jpeg',quality).split(',')[1]
+          if(data.length<=2500000){image=Nagi.snapshot(data,mediaTitle+'_Imagem_'+reader.w.title);break}
+        }
       }
     }
-  } catch {}
+    captureFailed=!!src&&!image
+  } catch {captureFailed=true}
   const sample = {
     id: uid(),
     card: c.id,
@@ -1686,12 +1775,12 @@ function saveCard() {
     offset16: sentence.indexOf(target),
     pos,
     image,
-    voice: '',
+    voice,
     synth: 0,
     created: now,
   }
   saveFormat(c.id, definition)
-  if (clip) log.fragments[sample.id] = clip
+  if(log.rich[c.id])c.rich=log.rich[c.id].html
   examples.push(sample)
   log.examples.push(sample)
   if (!store()) {
@@ -1700,6 +1789,7 @@ function saveCard() {
   }
   closeDialog()
   if (!reader) go('cards')
+  if(captureFailed)return notify('Cartão salvo sem imagem. Não foi possível capturar o quadro.')
   notify('Cartão salvo em ' + deck)
 }
 let audioEngine
@@ -1745,6 +1835,7 @@ function bookmark() {
     id = r.w.id
   if (r.loading) return
   const saved = (log.marks[id] ??= [])
+  log.markedAt[id]=Date.now()
   const index = saved.findIndex((x) => Math.floor(x.position) === Math.floor(r.position))
   if (index >= 0) saved.splice(index, 1)
   else saved.push({ position: r.position, label: $('#position').textContent + ' · ' + r.text.slice(0, 48) })
@@ -1956,6 +2047,12 @@ document.addEventListener('visibilitychange', () => {
   }
 })
 async function read(w) {
+  if(w.remote){
+    sheet('Detalhes da obra',activitySummary(w)+
+      '<p class="hint">O histórico está disponível. Para abrir a obra, receba o arquivo do computador pela rede local.</p>'+
+      btn('sync-lan',icon('wifi')+'Transferir pela rede local','primary'))
+    return
+  }
   const path = asset(w.path),
     ext = path.split('.').pop()
   const r = (reader = {
@@ -2193,8 +2290,18 @@ function updateOptions(i, reset) {
   }
   if (selectedDeck) log.decks[selectedDeck] = reset ? {} : changes
   else Object.assign(log.prefs, changes)
+  if(i===2){
+    if(selectedDeck){
+      for(const key of ['retention','retry','maximum','cooldown','grades']){
+        if(!reset)log.prefs[key]=changes[key]
+        delete log.decks[selectedDeck][key]
+      }
+      if(!reset)recordStudy(log,'')
+    }
+    recordStudy(log,selectedDeck,reset)
+  }
   if (i === 1) activeLevel = log.prefs.level
-  if (!store(false)) {
+  if (!store(i===2)) {
     init()
     return
   }
@@ -2224,10 +2331,11 @@ function action(a, key, i) {
           '<div class="list">' +
             tile('import', 'folder', 'Escolher arquivos', 'Vídeos, livros, mangás e áudio', 'library') +
             tile('file', 'download', 'Importar pacote .nagi', 'Coleção do Desktop') +
-            '</div><p class="hint">Selecione vários arquivos para importar em lote. Para anexar uma legenda ou narração, abra o menu da obra na biblioteca.</p>',
+            '</div><label class="auto"><input id="catalogue" type="checkbox" '+(Nagi.catalogue?.()===false?'':'checked')+'>Buscar título japonês no AniList</label><p class="hint">A consulta envia apenas o nome da série. Sem uma correspondência exata, a Nagi mantém o título local.</p><p class="hint">Selecione vários arquivos para importar em lote. Para anexar uma legenda ou narração, abra o menu da obra na biblioteca.</p>',
         ) || true
       )
     case 'import':
+      if($('#catalogue'))Nagi.setCatalogue?.($('#catalogue').checked)
       closeDialog()
       Nagi.selectFile(key, '')
       break
@@ -2259,9 +2367,8 @@ function action(a, key, i) {
         break
       }
       log.stars[w.id] = $('#favorite').checked
-      Object.assign((log.attach[w.id] ??= {}), { title: name, status: $('#work-state').value })
-      const record = log.works.find((x) => x.id === w.id)
-      if (record) Object.assign(record, { title: name, status: $('#work-state').value })
+      Object.assign(w,{title:name,status:$('#work-state').value,changed:Date.now()})
+      log.works=log.works.filter(x=>x.id!==w.id).concat(workRecord(w))
       store(false)
       go('library')
       break
@@ -2329,23 +2436,18 @@ function action(a, key, i) {
       cardDetails(i)
       break
     case 'listen-card':
-      playCard(
-        cards[i],
-        examples.find((e) => e.card === cards[i].id),
-      )
+      void listenTo(cards[i],true)
       break
     case 'listen-example':
-      stopAudio()
-      if (asset(examples[i].voice) || log.fragments[examples[i].id])
-        speak([examples[i].voice || log.fragments[examples[i].id]])
-      else say(examples[i].sentence)
+      void listenTo(examples[i],false)
       break
     case 'edit-card':
       dialog(cards[i].term, false, cards[i])
       break
     case 'suspend':
       log.paused[cards[i].id] = !disabled.has(cards[i].id)
-      store(false)
+      log.edits[cards[i].id]={...log.edits[cards[i].id], suspended:Number(log.paused[cards[i].id])}
+      store()
       go('cards')
       break
     case 'area': {
@@ -2443,6 +2545,8 @@ document.addEventListener('click', (e) => {
           .join('') +
         '</div>',
     )
+  if(a==='sync-cloud'||a==='sync-lan'){syncView=a==='sync-lan'?'lan':'cloud';return go('sync')}
+  if(a.startsWith('drive-'))return void runDrive(a,i)
   if (tabs[a]) return go(a)
   if (action(a, b.dataset.i, i)) return
   switch (a) {
@@ -2521,31 +2625,6 @@ document.addEventListener('click', (e) => {
       break
     case 'file':
       Nagi.pick()
-      break
-    case 'cloud-new':
-      sheet(
-        'Criar sincronização',
-        '<p>Crie uma pasta privada vazia chamada <b>Nagi-Sync</b> no seletor do Android e selecione essa pasta. O provedor escolhido precisa permitir leitura e gravação de pastas.</p>' +
-          btn('cloud-init', 'Selecionar nova pasta', 'primary'),
-      )
-      break
-    case 'cloud-init':
-      closeDialog()
-      Nagi.newCloud()
-      break
-    case 'cloud-pick':
-      Nagi.pickCloud()
-      break
-    case 'cloud-off':
-      Nagi.disconnect()
-      init()
-      go('sync')
-      break
-    case 'cloud-sync':
-      locked = true
-      $('#status').textContent = 'Sincronizando…'
-      b.textContent = 'Sincronizando…'
-      Nagi.sync(JSON.stringify(changes(log, [...db.works, ...log.works])))
       break
     case 'update':
       Nagi.checkUpdate(Nagi.updateReady())

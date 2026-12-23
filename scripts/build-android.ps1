@@ -14,6 +14,9 @@ try {
     if ($LASTEXITCODE -ne 0){ throw "Falha em $tool" }
   }
   New-Item -ItemType Directory -Force $build, "$build\classes","$build\assets","$pwd\release" | Out-Null
+  $msClient = if ($env:NAGI_MICROSOFT_CLIENT_ID) { [guid]$env:NAGI_MICROSOFT_CLIENT_ID } else { [guid]'8fa9e84d-fb14-4919-b1eb-f9922402c357' }
+  [IO.File]::WriteAllText("$build\assets\microsoft.txt", $msClient.ToString())
+  Copy-Item -LiteralPath android/dictionaries.json -Destination "$build\assets\dictionaries.json" -Force
   Copy-Item -Path android/assets/* -Destination "$build\assets" -Force
   Copy-Item -LiteralPath android/res/drawable/nagi.png -Destination "$build\assets\logo.png" -Force
   foreach($font in 'inter','manrope'){
@@ -23,7 +26,7 @@ try {
   Invoke-AndroidBuildTool '.\node_modules\.bin\esbuild.cmd' @('android/app.js','--bundle','--platform=browser','--target=chrome87','--loader:.txt=text','--minify',"--outfile=$build\assets\app.js")
   Invoke-AndroidBuildTool "$tools\aapt2.exe" @('compile','--dir','android/res','-o',"$build\res.zip")
   Invoke-AndroidBuildTool "$tools\aapt2.exe" @('link','-o',"$build\base.apk",'-I',$jar,'--manifest','android/AndroidManifest.xml','-A',"$build\assets","$build\res.zip")
-  Invoke-AndroidBuildTool javac.exe @('-encoding','UTF-8','--release','8','-classpath',$jar,'-d',"$build\classes",'android/src/Pairing.java','android/src/Main.java','android/src/Updates.java','android/src/UpdateResult.java','android/src/Cloud.java','android/src/Files.java','android/src/Lexicon.java','android/src/Speech.java')
+  Invoke-AndroidBuildTool javac.exe @('-encoding','UTF-8','--release','8','-classpath',$jar,'-d',"$build\classes",'android/src/Pairing.java','android/src/WorkTransfer.java','android/src/Main.java','android/src/Drive.java','android/src/DriveAssets.java','android/src/AudioClip.java','android/src/Updates.java','android/src/UpdateResult.java','android/src/Cloud.java','android/src/Files.java','android/src/SeriesTitle.java','android/src/Lexicon.java','android/src/Speech.java')
   Invoke-AndroidBuildTool jar.exe @('cf',"$build\classes.jar",'-C',"$build\classes",'.')
   Invoke-AndroidBuildTool java.exe @('-cp',"$tools\lib\d8.jar",'com.android.tools.r8.D8','--release','--min-api','26','--lib',$jar,'--output',$build,"$build\classes.jar")
   Invoke-AndroidBuildTool jar.exe @('uf',"$build\base.apk",'-C',$build,'classes.dex')

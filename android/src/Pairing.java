@@ -19,6 +19,7 @@ final class Pairing {
         }
     }
     interface Device {
+        default void progress(long bytes,long total){}
         void receive(InputStream in,long len) throws Exception;
         File send() throws Exception;
         void confirm() throws Exception;
@@ -46,19 +47,31 @@ final class Pairing {
         }},null);
         try(SSLSocket s=(SSLSocket)context.getSocketFactory().createSocket()){
             s.connect(new InetSocketAddress(host,Integer.parseInt(parts[1])),10000);
-            s.setSoTimeout(120000);
+            s.setSoTimeout(900000);
             s.startHandshake();
-            DataOutputStream out=new DataOutputStream(s.getOutputStream());
-            DataInputStream in=new DataInputStream(s.getInputStream());
+            DataOutputStream out=new DataOutputStream(new BufferedOutputStream(s.getOutputStream(),131072));
+            DataInputStream in=new DataInputStream(new BufferedInputStream(s.getInputStream(),131072));
             out.writeBytes(parts[3]);out.flush();
             long length=in.readLong();
             if(length>0){
-                device.receive(in,length);
+                device.receive(new FilterInputStream(in){
+                    long bytes,stamp;
+                    public int read(byte[] b,int off,int n)throws IOException{
+                        int read=super.read(b,off,n);
+                        if(read>0){bytes+=read;long now=System.nanoTime();
+                            if(bytes==length||now-stamp>250000000){device.progress(bytes,length);stamp=now;}}
+                        return read;
+                    }
+                },length);
                 out.writeByte(1);out.flush();
             }else if(length==0){
                 File zip=device.send();
                 try(FileInputStream f=new FileInputStream(zip)){
-                    out.writeLong(zip.length());copy(f,out,zip.length());out.flush();
+                    out.writeLong(zip.length());long size=zip.length(),sent=0;
+                    while(sent<size){
+                        long n=Math.min(4<<20,size-sent);
+                        copy(f,out,n);sent+=n;device.progress(sent,size);
+                    }out.flush();
                     if(in.read()!=1)throw new IOException("O computador não confirmou o envio.");
                     device.confirm();
                 }finally{zip.delete();}

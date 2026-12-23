@@ -20,12 +20,13 @@ import java.util.zip.*;
 
 public final class Main extends Activity implements Pairing.Device {
     static final String HOME="https://nagi.invalid/";
-    static final String MEDIA="media/[a-zA-Z0-9_-]+\\.[a-zA-Z0-9]{1,6}";
+    static final String MEDIA="media/[\\p{L}\\p{M}\\p{N}_-]+\\.[a-zA-Z0-9]{1,6}";
     WebView web;
     File current;
     SQLiteDatabase dict,voice;
     Updates updates;
     Cloud cloud;
+    Drive drive;
     Files files;
     Lexicon lexicon;
     Speech speech;
@@ -37,17 +38,30 @@ public final class Main extends Activity implements Pairing.Device {
         File backup=new File(getFilesDir(),"previous");
         if(!current.exists() && backup.exists())backup.renameTo(current);
         web=new WebView(this);
-        web.setOnApplyWindowInsetsListener((view,ins)->{
-            view.setPadding(ins.getSystemWindowInsetLeft(),ins.getSystemWindowInsetTop(),ins.getSystemWindowInsetRight(),ins.getSystemWindowInsetBottom());
+        // Padding on a WebView does not constrain its compositor or fixed-position HTML.
+        android.widget.FrameLayout safe=new android.widget.FrameLayout(this);
+        safe.addView(web,new android.widget.FrameLayout.LayoutParams(-1,-1));
+        if(Build.VERSION.SDK_INT>=30)getWindow().setDecorFitsSystemWindows(false);
+        safe.setOnApplyWindowInsetsListener((view,ins)->{
+            if(Build.VERSION.SDK_INT>=30){
+                android.graphics.Insets bars=ins.getInsets(WindowInsets.Type.systemBars()|
+                    WindowInsets.Type.displayCutout()|WindowInsets.Type.ime());
+                view.setPadding(bars.left,bars.top,bars.right,bars.bottom);
+                return WindowInsets.CONSUMED;
+            }
+            view.setPadding(ins.getSystemWindowInsetLeft(),ins.getSystemWindowInsetTop(),
+                ins.getSystemWindowInsetRight(),ins.getSystemWindowInsetBottom());
             return ins.consumeSystemWindowInsets();
         });
-        setContentView(web);
+        setContentView(safe);
+        safe.requestApplyInsets();
         WebSettings s=web.getSettings();
         s.setJavaScriptEnabled(true);s.setAllowFileAccess(false);s.setAllowContentAccess(false);
         s.setCacheMode(WebSettings.LOAD_NO_CACHE);
         s.setMediaPlaybackRequiresUserGesture(false);
         updates=new Updates(this);
         cloud=new Cloud(this);
+        drive=new Drive(this);
         files=new Files(this);
         lexicon=new Lexicon(this);
         speech=new Speech(this);
@@ -67,7 +81,7 @@ public final class Main extends Activity implements Pairing.Device {
                         if(path.equals("nagi.json")&&!new File(current,path).exists())return bytes("application/json","{}".getBytes());
                         return stream(new File(current,path),r.getRequestHeaders().get("Range"));
                     }
-                    if(path.matches("page/\\d+/media/[a-zA-Z0-9_-]+\\.(zip|cbz|pdf|epub)")){
+                    if(path.matches("page/\\d+/media/[\\p{L}\\p{M}\\p{N}_-]+\\.(zip|cbz|pdf|epub)")){
                         String[] a=path.split("/",3);
                         return page(a[2],Integer.parseInt(a[1]));
                     }
@@ -77,6 +91,17 @@ public final class Main extends Activity implements Pairing.Device {
         });
         web.loadUrl(HOME+"index.html");
         updates.schedule();
+    }
+    static synchronized String mediaName(File folder,String label,String ext)throws IOException{
+        File dir=new File(folder,"media");dir.mkdirs();
+        String base=label.replaceAll("[^\\p{L}\\p{M}\\p{N}]+","_").replaceAll("^_+|_+$","");
+        if(base.isEmpty())base="Nagi";
+        if(base.codePointCount(0,base.length())>56)base=base.substring(0,base.offsetByCodePoints(0,56));
+        for(int n=1;n<=10000;n++){
+            String filename=base+(n==1?"":"_"+n)+"."+ext;
+            if(!new File(dir,filename).exists())return "media/"+filename;
+        }
+        throw new IOException();
     }
     static String mime(String file){
         String ext=file.substring(file.lastIndexOf('.')+1);
@@ -164,6 +189,20 @@ public final class Main extends Activity implements Pairing.Device {
         return "";
     }
     class Bridge{
+        @JavascriptInterface public void systemBars(boolean dark){runOnUiThread(()->{
+            int color=dark?0xff171720:Color.WHITE;
+            ((View)web.getParent()).setBackgroundColor(color);
+            if(Build.VERSION.SDK_INT>=30){
+                WindowInsetsController c=getWindow().getInsetsController();
+                int light=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                if(c!=null)c.setSystemBarsAppearance(dark?0:light,light);
+            }else{
+                getWindow().setStatusBarColor(color);getWindow().setNavigationBarColor(color);
+                getWindow().getDecorView().setSystemUiVisibility(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+            }
+        });}
+        @JavascriptInterface public void setCatalogue(boolean enable){getSharedPreferences("picker",0).edit().putBoolean("catalogue",enable).apply();}
+        @JavascriptInterface public boolean catalogue(){return getSharedPreferences("picker",0).getBoolean("catalogue",true);}
         @JavascriptInterface public void selectFile(String kind,String work){
             runOnUiThread(()->files.select(kind,work));
         }
@@ -183,6 +222,10 @@ public final class Main extends Activity implements Pairing.Device {
         }
         @JavascriptInterface public String pronunciation(String term,String reading){return pronounce(term,reading);}
         @JavascriptInterface public boolean hasVoice(){return new File(current,"pronunciation.sqlite").isFile();}
+        @JavascriptInterface public void drive(int id,String data){drive.request(id,data);}
+        @JavascriptInterface public String driveStatus(){try{return drive.status().toString();}catch(Exception e){return "{}";}}
+        @JavascriptInterface public String driveData(){return readState("drive-cache");}
+        @JavascriptInterface public void verifyMicrosoft(){runOnUiThread(()->startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://microsoft.com/devicelogin"))));}
         @JavascriptInterface public void pickCloud(){runOnUiThread(()->cloud.pick(false));}
         @JavascriptInterface public boolean connected(){return cloud.connected();}
         @JavascriptInterface public void disconnect(){if(!moving.get())cloud.disconnect();}
@@ -206,9 +249,9 @@ public final class Main extends Activity implements Pairing.Device {
             if(moving.get())return false;
             try{persist("journal",data);return true;}catch(IOException e){return false;}
         }
-        @JavascriptInterface public String snapshot(String jpeg){
+        @JavascriptInterface public String snapshot(String jpeg,String title){
             if(moving.get()||jpeg.length()>2500000)return "";
-            String name="media/"+UUID.randomUUID()+".jpg";
+            String name;try{name=mediaName(current,title,"jpg");}catch(IOException e){return "";}
             File f=new File(current,name);f.getParentFile().mkdirs();
             try(FileOutputStream out=new FileOutputStream(f)){out.write(android.util.Base64.decode(jpeg,0));return name;}
             catch(Exception e){return "";}
@@ -240,6 +283,7 @@ public final class Main extends Activity implements Pairing.Device {
     }
     @Override protected void onActivityResult(int request,int result,Intent intent){
         super.onActivityResult(request,result,intent);
+        if(request==Drive.PICK){drive.chosen(result,intent);return;}
         if(request>=Files.PICK&&request<=Files.RESTORE){files.open(request,result,intent);return;}
         if((request==42||request==43) && result==RESULT_OK && intent!=null){cloud.connect(intent,request==43);return;}
         if(request!=41||result!=RESULT_OK||intent==null||!moving.compareAndSet(false,true))return;
@@ -253,6 +297,7 @@ public final class Main extends Activity implements Pairing.Device {
         File[] list=root.listFiles();if(list!=null)for(File child:list)clear(child);
         root.delete();
     }
+    public void progress(long bytes,long total){runOnUiThread(()->web.evaluateJavascript("window.networkProgress("+bytes+","+total+")",null));}
     public synchronized void receive(InputStream in,long size)throws Exception{
         File stage=new File(getFilesDir(),"incoming");
         clear(stage);new File(stage,"media").mkdirs();
@@ -280,11 +325,12 @@ public final class Main extends Activity implements Pairing.Device {
                     }
                 }
             }
-            boolean ok=false,resourcesOnly=false;
+            boolean ok=false,resourcesOnly=false,worksOnly=false;
             try(android.util.JsonReader reader=new android.util.JsonReader(new InputStreamReader(new FileInputStream(new File(stage,"nagi.json")),StandardCharsets.UTF_8))){
                 reader.beginObject();while(reader.hasNext()){
                     String key=reader.nextName();
                     if(key.equals("format"))ok="nagi/1".equals(reader.nextString());
+                    else if(key.equals("worksOnly"))worksOnly=reader.nextBoolean();
                     else if(key.equals("resourcesOnly"))resourcesOnly=reader.nextBoolean();
                     else if(key.equals("delta")&&reader.nextBoolean())throw new IOException("Abra o pacote exportado no computador.");
                     else if(!key.equals("delta"))reader.skipValue();
@@ -302,6 +348,11 @@ public final class Main extends Activity implements Pairing.Device {
                     found=true;
                 }
             }
+            if(worksOnly){
+                int n=WorkTransfer.install(this,stage);
+                notice=n==0?"As obras já estão no aparelho.":n+" arquivo(s) adicionado(s) à biblioteca.";
+                return;
+            }
             if(resourcesOnly){
                 if(!found)throw new IOException("Nenhum recurso compatível.");
                 closeResources();current.mkdirs();
@@ -317,7 +368,7 @@ public final class Main extends Activity implements Pairing.Device {
             if(state.optBoolean("dirty"))throw new IOException("Envie primeiro as alterações ao computador.");
             files.keepLibrary(state,stage);
             closeResources();
-            for(String name:new String[]{"dictionary.sqlite","pronunciation.sqlite","personal.sqlite"}){
+            for(String name:new String[]{"dictionary.sqlite","pronunciation.sqlite","personal.sqlite","drive-cache","drive-order"}){
                 File old=new File(current,name),next=new File(stage,name);
                 if(old.isFile()&&!next.exists())android.system.Os.link(old.getPath(),next.getPath());
             }
@@ -335,9 +386,11 @@ public final class Main extends Activity implements Pairing.Device {
         try(ZipOutputStream z=new ZipOutputStream(new FileOutputStream(zip))){
             z.putNextEntry(new ZipEntry("nagi.json"));z.write(json.getBytes(StandardCharsets.UTF_8));z.closeEntry();
             JSONArray examples=delta.getJSONArray("examples");
-            for(int i=0;i<examples.length();i++){
-                String name=examples.getJSONObject(i).optString("image","");
-                if(!name.matches(MEDIA))continue;
+            Set<String> copied=new HashSet<>();
+            WorkTransfer.send(current,delta,z,copied);
+            for(int i=0;i<examples.length();i++)for(String field:new String[]{"image","voice"}){
+                String name=examples.getJSONObject(i).optString(field,"");
+                if(!name.matches(MEDIA)||!copied.add(name))continue;
                 File f=new File(current,name);
                 z.putNextEntry(new ZipEntry(name));
                 try(FileInputStream in=new FileInputStream(f)){Pairing.copy(in,z,f.length());}

@@ -50,7 +50,7 @@ import {
   PanelLeft,
   RotateCcw,
   RotateCw,
-  MonitorSmartphone,
+  MonitorSmartphone, Wifi, Triangle, Image,
   Pause,
 } from 'lucide'
 const icons = {
@@ -106,6 +106,9 @@ const icons = {
   previous: RotateCcw,
   forward: RotateCw,
   device: MonitorSmartphone,
+  wifi: Wifi,
+  google: Triangle,
+  picture: Image,
   pause: Pause,
 }
 export const icon = (id) =>
@@ -199,7 +202,7 @@ export const sections = [
       'newMax',
       'reviewMax',
       'sessionMax',
-      'retention',
+      'retention', 'retry', 'maximum', 'cooldown',
       'order',
       'priority',
       'newOrder',
@@ -256,7 +259,10 @@ const fields = {
   newOrder: ['Ordem dos novos', ['Mais antigos', 'Mais recentes', 'Aleatório']],
   writing: ['Praticar a escrita antes de revelar'],
   front: ['Frente do cartão', ['Frase', 'Palavra', 'Leitura']],
-  retention: ['Retenção desejada (%)', 70, 97],
+  retention: ['Retenção desejada (%)', 75, 98],
+  retry: ['Repetir após erro (min)', 1, 1440],
+  maximum: ['Intervalo máximo (dias)', 1, 36500],
+  cooldown: ['Intervalo mínimo do Instant (min)', 1, 1440],
   auto: ['Ouvir ao revelar a resposta'],
   grades: ['Botões de resposta', ['Dois', 'Quatro']],
   tts: ['Usar voz japonesa do Android quando faltar áudio'],
@@ -307,7 +313,8 @@ export function options(i, p) {
               step +
               '">'
             : '<input id="pref-' + k + '" type="checkbox" ' + (p[k] ? 'checked' : '') + '>'
-        return '<label class="option"><span>' + label + '</span>' + input + '</label>'
+        const heading=i===2&&({newMax:'Limites diários e sessão',retention:'Agendamento · todos os baralhos',order:'Ordem de estudo',writing:'Apresentação do cartão'})[k]
+        return (heading?'<h3 class="option-heading">'+heading+'</h3>':'')+'<label class="option"><span>' + (k==='grades'?'Respostas · todos os baralhos':label) + '</span>' + input + '</label>'
       })
       .join('')
   )
