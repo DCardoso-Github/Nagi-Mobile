@@ -1,0 +1,58 @@
+name: Publicar Nagi para Android
+on:
+  push:
+    branches: [main]
+    paths: ['releases/android.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: publicacao-android
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    if: github.repository == 'DCardoso-Github/Nagi-Mobile' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verificar a assinatura e publicar o APK já assinado
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version package.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$version" = "$(jq -r .version releases/android.json)"
+          notes="releases/$version.md"
+          test -s "$notes"
+          apk="Nagi-Mobile-$version.apk"
+          sums=Nagi-Mobile-SHA256SUMS.txt
+          digest=$(jq -r .sha256 releases/android.json)
+          [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+          if gh release view "v$version" >/dev/null 2>&1; then
+            gh release download "v$version" -p "$apk"
+            echo "$digest  $apk" | sha256sum -c -
+            exit 0
+          fi
+          # The signed output is staged in GitHub's object store, outside the source tree.
+          # Once published the release, not the staging object, retains the APK.
+          blob=$(jq -r .blob releases/android.json)
+          [[ "$blob" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/$blob" --jq .content | base64 --decode > "$apk"
+          echo "$digest  $apk" > "$sums"
+          sha256sum -c "$sums"
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          "$sdk/apksigner" verify --print-certs "$apk" > certificate.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: a2b971081fa41ca51ada720358816693acb6ba8e6a4ef58805bf7d7fbd177c25' certificate.txt
+          "$sdk/aapt" dump badging "$apk" > package.txt
+          code=$(awk '$1=="versionCode" {print $2}' build.gradle)
+          [[ "$code" =~ ^[0-9]+$ ]]
+          grep -F "package: name='local.nagi.immersao.mobile' versionCode='$code' versionName='$version'" package.txt
+          gh release create "v$version" "$apk" "$sums" --target "$GITHUB_SHA" --title "Nagi Mobile $version" --notes-file "$notes"
