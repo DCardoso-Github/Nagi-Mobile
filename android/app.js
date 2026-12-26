@@ -35,6 +35,8 @@ window.networkProgress=(sent,total)=>{
   const node=$('#status')
   if(node)node.textContent=(sent===total)?'Conferindo arquivos…':'Transferindo · '+Math.floor(100*sent/total)+'% de '+Math.ceil(total/1048576)+' MB'
 }
+import {mountStudio} from './clipStudio.js'
+import {checks,diagnose,arrange,reorder} from './cardCare.js'
 import { changes, combine } from './sync.js'
 import { unzipSync, strFromU8 } from 'fflate'
 const $ = (q) => document.querySelector(q)
@@ -219,7 +221,14 @@ function init() {
   const cloud = [...JSON.parse(Nagi.cloudData?.() || '[]'), ...drive.drivePeers()]
   restoreStudy(log,db,cloud)
   const merged = combine(db, log, cloud)
+  const lastOrders=new Map(cards.map(c=>[c.id,c.exampleOrder||'']))
   allCards = merged.cards.map((c) => ({ ...c, ...log.edits[c.id] }))
+  for(const c of allCards){
+    if(lastOrders.has(c.id)&&lastOrders.get(c.id)!==(c.exampleOrder||'')){
+      log.priorOrder??={}
+      log.priorOrder[c.id]=lastOrders.get(c.id)
+    }
+  }
   cards = allCards.filter((c) => !log.trash[c.id])
   examples = merged.examples.map((x) => ({ ...x, ...log.sampleEdits[x.id] }))
   disabled = merged.suspended
@@ -866,7 +875,7 @@ function question(answer = false, step = 0) {
     typed = ''
     idx = 0
   }
-  const samples = examples.filter((e) => e.card === c.id)
+  const samples = sampleList(c)
   idx = (idx + step + samples.length) % (samples.length || 1)
   ex = samples[idx]
   const sentence = ex ? highlight(ex.sentence, ex.target, ex.offset16) : ''
@@ -1514,6 +1523,79 @@ function trashPage() {
   )
   $('#app')._trash = items
 }
+function sampleList(c){
+  return arrange(examples.filter(e=>e.card===c.id),c.exampleOrder)
+}
+function moveSample(c,order){
+  log.priorOrder??={}
+  log.priorOrder[c.id]=c.exampleOrder||''
+  log.edits[c.id]={...log.edits[c.id],exampleOrder:order}
+  const local=log.cards.find(x=>x.id===c.id)
+  if(local)local.exampleOrder=order
+  const ok=store()
+  init()
+  const i=cards.findIndex(x=>x.id===c.id)
+  if(ok&&i>=0)cardDetails(i)
+}
+let lastFix
+async function maintenance(selection){
+  const ids=new Set(selection.map(c=>c.id))
+  const refs=[]
+  for(const c of selection)if(asset(c.word_audio))refs.push(['word:'+c.id,c.word_audio])
+  for(const e of examples)if(ids.has(e.card)){
+    for(const k of ['image','voice'])if(asset(e[k]))refs.push([k+':'+e.id,e[k],e.id])
+  }
+  sheet('Manutenção de cartões','<p id="inspect-wait">Conferindo arquivos…</p>')
+  const wait=$('#inspect-wait'),broken=[]
+  if(Nagi.mediaSizes)for(let i=0;i<refs.length;i+=128){
+    if(!wait.isConnected)return
+    const group=refs.slice(i,i+128)
+    JSON.parse(Nagi.mediaSizes(JSON.stringify(group.map(x=>x[1])))).forEach((size,j)=>{
+      if(size<44)broken.push(group[j][0])
+      if(size>=0&&size<44&&group[j][2])broken.push('empty:'+group[j][2])
+    })
+    if(i%512===0)await new Promise(done=>setTimeout(done,0))
+  }
+  if(!wait.isConnected)return
+  function change(r,revert=false){
+    const e=examples.find(x=>x.id===r.id)
+    if(!e||e.card!==r.card||e.sentence!==r.sentence||e.target!==r.target||e.offset16!==(revert?r.to:r.from)||log.trash[r.card]){
+      notify('O cartão mudou. Confira novamente.')
+      return
+    }
+    const offset16=revert?r.from:r.to
+    log.sampleEdits[r.id]={...log.sampleEdits[r.id],offset16}
+    const local=log.examples.find(x=>x.id===r.id)
+    if(local)local.offset16=offset16
+    if(store())lastFix=revert?undefined:r
+    init()
+    render()
+  }
+  let key='',index=0
+  function render(){
+    const scope=cards.filter(c=>ids.has(c.id))
+    const report=diagnose(scope,examples,reviews,works,broken)
+    const list=report.filter(r=>!key||r.issues.includes(key))
+    index=Math.min(index,Math.max(0,list.length-1))
+    const row=list[index]
+    sheet('Manutenção de cartões','<div class="stack"><small>'+report.length+' de '+scope.length+' cartões para conferir</small>'+
+      '<select aria-label="Filtrar diagnóstico" id="issue">'+['',...Object.keys(checks)].map(k=>'<option value="'+k+'" '+(k===key?'selected':'')+'>'+(checks[k]?.[0]||'Todos')+' · '+(k?report.filter(r=>r.issues.includes(k)).length:report.length)+'</option>').join('')+'</select>'+
+      (row?'<div class="row"><button class="sub" id="care-back" '+(!index?'disabled':'')+'>Anterior</button><small>'+(index+1)+' / '+list.length+'</small><button class="sub" id="care-next" '+(index+1>=list.length?'disabled':'')+'>Próximo</button></div>'+
+      '<h2 lang="ja">'+esc(row.card.term)+' · '+esc(row.card.reading)+'</h2>'+
+      row.issues.map(k=>'<div class="line"><strong>'+checks[k][0]+'</strong><p>'+checks[k][1]+'</p></div>').join('')+
+      row.fixes.map((r,i)=>'<div class="jp">'+highlight(r.sentence,r.target,r.to)+'</div><button class="primary" data-fix="'+i+'">Reposicionar destaque · '+(r.from+1)+' → '+(r.to+1)+'</button>').join('')+
+      '<button class="sub" id="care-open">Abrir cartão</button>':'<p>Nenhuma pendência neste filtro.</p>')+
+      (lastFix?'<button id="care-undo" class="sub">Desfazer último ajuste</button>':'')+'</div>')
+    $('#issue').onchange=e=>{key=e.target.value;index=0;render()}
+    if(lastFix)$('#care-undo').onclick=()=>change(lastFix,true)
+    if(!row)return
+    $('#care-back').onclick=()=>{index--;render()}
+    $('#care-next').onclick=()=>{index++;render()}
+    $('#care-open').onclick=()=>cardDetails(cards.indexOf(row.card))
+    document.querySelectorAll('[data-fix]').forEach(el=>el.onclick=()=>change(row.fixes[+el.dataset.fix]))
+  }
+  render()
+}
 function explorer() {
   const remote=remoteVoices()
   const used = new Set(cards.map((c) => c.id))
@@ -1552,7 +1634,7 @@ function explorer() {
             'Obra',
           )
         : '') +
-      '</div><button id="recover-filtered" class="sub">'+icon('audio')+'Adicionar áudio</button><div id="results" class="stack"></div>',
+      '</div><button class="sub" id="check-cards">Manutenção de cartões</button><button id="recover-filtered" class="sub">'+icon('audio')+'Adicionar áudio</button><div id="results" class="stack"></div>',
   )
   const draw = (offset = 0) => {
     const q = $('#query').value.trim().toLowerCase(),
@@ -1575,6 +1657,7 @@ function explorer() {
     const recover=$('#recover-filtered')
     const ids=new Set(list.map(c=>c.id))
     recover.hidden=!examples.some(e=>ids.has(e.card)&&!hasRecording(e,remote)&&e.sentence?.trim())
+    $('#check-cards').onclick=()=>maintenance(list)
     recover.onclick=()=>recoverAudio(list)
     $('#results').innerHTML =
       pager(list.length, offset, 'cartão', 'cartões') +
@@ -1773,7 +1856,7 @@ function recoverAudio(list){
 }
 function cardDetails(i) {
   const c = cards[i],
-    samples = examples.filter((e) => e.card === c.id)
+    samples = sampleList(c)
   const image=asset(samples[0]?.image)
   const history=reviews.filter(r=>r.card===c.id).sort((a,b)=>b.stamp-a.stamp)
   sheet(
@@ -1784,7 +1867,11 @@ function cardDetails(i) {
     '</div></div>'+(image?'<img alt="Cena da obra" src="'+image+'">':'')+'</div>'+
     samples.map((e,j)=>(j&&asset(e.image)?'<img class="preview" src="'+asset(e.image)+'" alt="Exemplo">':'')+
       '<div class="jp" lang="ja">'+highlight(e.sentence,e.target,e.offset16)+tool('listen-example','sound','Ouvir frase',examples.indexOf(e))+'</div>'+
-      (e.work!==mobileSource.id?'<small class="origin">'+esc(sourceTitles.get(e.work)||'')+'</small>':'')).join('')+
+      (e.work!==mobileSource.id?'<small class="origin">'+esc(sourceTitles.get(e.work)||'')+'</small>':'')+
+      (samples.length>1?'<div class="filters"><button class="sub" data-place="'+j+'" data-to="0" '+(!j&&c.exampleOrder?'disabled':'')+'>'+(!j&&c.exampleOrder?'Principal':'Fixar como principal')+'</button>'+
+      (j?'<button class="sub" aria-label="Mover para antes" data-place="'+j+'" data-to="'+(j-1)+'">↑</button>':'')+
+      (j+1<samples.length?'<button class="sub" aria-label="Mover para depois" data-place="'+j+'" data-to="'+(j+1)+'">↓</button>':'')+'</div>':'')).join('')+
+      (log.priorOrder?.[c.id]!=null?'<button class="sub" id="last-order">Restaurar ordem anterior</button>':'')+
     '<div class="meaning line"><span class="dictionary">'+esc(c.source||c.deck)+'</span><div lang="ja">'+displayDefinition(c)+'</div></div>'+
     (c.labels?'<small>'+esc(c.labels)+'</small>':'')+'</div>'+
     '<details class="history"><summary>Histórico · '+num(history.length)+'</summary>'+
@@ -1799,6 +1886,8 @@ function cardDetails(i) {
       btn('trash-card', icon('trash') + 'Lixeira', 'again', i) +
       '</div>',
   )
+  document.querySelectorAll('[data-place]').forEach(el=>el.onclick=()=>moveSample(c,reorder(samples,+el.dataset.place,+el.dataset.to)))
+  if($('#last-order'))$('#last-order').onclick=()=>moveSample(c,log.priorOrder[c.id])
 }
 let topics = [], joyo = false, schoolGrade = grades[0], grammarMatches = new Map()
 function progressPage() {
@@ -2140,6 +2229,7 @@ function useEntry(i) {
   }
 }
 function closeDialog() {
+  resetMediaStudio()
   $('#recover audio')?.pause()
   cancelTiming()
   if (!$('#shade').hidden) stopAudio()
@@ -2254,9 +2344,10 @@ function repairOptions(edit, samples) {
   initial()
 }
 function dialog(query = '', only = false, edit, lesson, scanAt, draft) {
+  resetMediaStudio()
   editId = edit?.id
   stopAudio()
-  const sample = edit && examples.find((e) => e.card === edit.id)
+  const sample = edit && sampleList(edit)[0]
   const sentence = draft?.text || sample?.sentence || lesson?.example || reader?.text || ''
   const clip = draft ? {position:draft.start,end:draft.end} : reader?.cue
   const track = $('#source audio') || $('#player')
@@ -2329,7 +2420,9 @@ function dialog(query = '', only = false, edit, lesson, scanAt, draft) {
   }
   $('#popup').scrollTop = 0
   if (scanAt != null) $('#sentence').dataset.offset16 = String(scanAt)
+  if(draft&&$('#sample-media'))$('#sample-media')._draft=draft
   if ($('#crop')) setupCrop()
+  else if(!edit&&fragment)attachStudio()
   if (!only) fillDefinition('')
   if (query) search()
   if (edit || lesson) {
@@ -2339,7 +2432,7 @@ function dialog(query = '', only = false, edit, lesson, scanAt, draft) {
     $('#target').value = sample?.target || r.term
     fillDefinition(r.definition || entryList[0]?.definition || '', edit)
     $('#card-kind').value = r.kind === 'grammar' ? 'grammar' : 'term'
-    if(sample)repairOptions(edit,examples.filter(e=>e.card===edit.id))
+    if(sample)repairOptions(edit,sampleList(edit))
   }
 }
 function findExamples(entry, local=false, destination, filters) {
@@ -2448,6 +2541,7 @@ async function loadText(r, rows) {
 
 function sampleMedia(row) {
   const panel=$('#sample-media'), w=row.w
+  resetMediaStudio()
   if(panel)delete panel._draft
   panel.innerHTML='<small>'+esc(w.title)+' · '+(row.timed?fmt(row.position):
     (w.kind==='Mangá'?'Página ':'Trecho ')+(row.line+1))+'</small>'
@@ -2483,6 +2577,7 @@ function sampleMedia(row) {
     if (!player.isConnected) return
     $('#clip-end').value=Math.min(end,player.duration).toFixed(2)
     player.currentTime=Math.min((start+end)/2,Math.max(0,player.duration-.05))
+    attachStudio()
   }
   player.onerror=()=>{
     if(!player.isConnected)return
@@ -2501,6 +2596,64 @@ function getClip() {
   }
   return { src: player.getAttribute('src'), start, end, track: $('#sample-player') ? audioIndex(player) : ($('#sample-media')?._draft?.track ?? audioIndex(player)), enhance: $('#clip-enhance')?.checked ?? false }
 }
+function resetMediaStudio(){
+  const host=$('#edit-media')
+  if(host){
+    host._dispose?.()
+    host.remove()
+  }
+  if($('#sample-media'))delete $('#sample-media')._prepared
+}
+function attachStudio(){
+  resetMediaStudio()
+  const panel=$('#sample-media')
+  if(!panel)return
+  const crop=$('#crop')
+  const player=$('#sample-player')||$('#source audio')||$('#player')
+  const start=$('#clip-start')?.valueAsNumber||0,end=$('#clip-end')?.valueAsNumber||0
+  const src=asset(player?.getAttribute('src'))
+  const canPlay=src&&end>start&&end-start<=90&&Number.isFinite(player.duration)
+  if(!canPlay&&!crop)return
+  const host=document.createElement('div')
+  host.id='edit-media'
+  panel.append(host)
+  const enhance=!!$('#clip-enhance')?.checked
+  const track=()=>$('#sample-player')?audioIndex(player):panel._draft?.track??audioIndex(player)
+  const video=canPlay&&player.tagName==='VIDEO'
+  const draft=panel._draft
+  host._dispose=mountStudio(host,{
+    start,end,enhance,at:video?draft?.frame:undefined,duration:player?.duration,
+    audio:canPlay?async(a,b,voice,analysis)=>{
+      player.pause()
+      const data=await drive.native('clip',{src,start:a,end:b,track:track(),enhance:voice,preview:true,analysis})
+      if(typeof data!=='string'||!data.startsWith('data:audio/mp4;base64,'))throw Error('Prévia de áudio indisponível.')
+      return data
+    }:undefined,
+    frame:video?time=>drive.native('frame',{src,time}):undefined,
+    image:crop?()=>{
+      const page=$('#sample-page')||$('.page.selected')||$('.page')
+      if(!page?.naturalWidth)throw Error('Aguarde a página.')
+      const [x,y,w,h]=crop._rect||[0,0,page.naturalWidth,page.naturalHeight]
+      const scale=Math.min(1,2048/Math.max(w,h),Math.sqrt(2000000/(w*h)))
+      const c=document.createElement('canvas')
+      c.width=Math.round(w*scale);c.height=Math.round(h*scale)
+      c.getContext('2d').drawImage(page,x,y,w,h,0,0,c.width,c.height)
+      return c.toDataURL('image/png')
+    }:undefined,
+    commit:v=>{
+      if(canPlay){
+        $('#clip-start').value=(v?.start??start).toFixed(2)
+        $('#clip-end').value=(v?.end??end).toFixed(2)
+        $('#clip-enhance').checked=v?.enhance??enhance
+      }
+      panel._prepared=v?.image
+    }
+  })
+  if(canPlay){
+    for(const id of ['#clip-start','#clip-end','#clip-enhance'])$(id).onchange=()=>attachStudio()
+  }
+}
+
 function setupCrop() {
   const canvas = $('#crop'),
     image = $('#sample-page') || $('.page.selected') || $('.page')
@@ -2551,7 +2704,9 @@ function setupCrop() {
   }
   canvas.onpointerup = canvas.onpointercancel = () => {
     start = null
+    attachStudio()
   }
+  attachStudio()
 }
 let saving=false
 async function saveCard() {
@@ -2644,6 +2799,7 @@ async function saveExample({w,picked,clip,sentence,target,offset16,term,reading,
   const now=Date.now()
   const pos = picked?.position ?? $('#sample-media')?._draft?.start ?? ((reader?.position || 0) + ($('.page.second.selected') ? 1 : 0))
   const draft=$('#sample-media')?._draft
+  const prepared=$('#sample-media')?._prepared
   if(draft&&$('#player')?.seeking)return notify('Aguarde a imagem da fala.')
   const frame = $('video#sample-player')
   if (picked && frame && !frame.error && (frame.seeking || frame.readyState<2))
@@ -2692,7 +2848,9 @@ async function saveExample({w,picked,clip,sentence,target,offset16,term,reading,
   try {
     const src = picked ? $('#sample-page') || $('video#sample-player') :
       $('video') || $('.page.selected') || $('.page')
-    if (src) {
+    if(prepared){
+      image=Nagi.snapshot(prepared.split(',')[1],mediaTitle+'_Imagem_'+w.title)
+    }else if (src) {
       const canvas = document.createElement('canvas'),
         width = src.videoWidth || src.naturalWidth,
         height = src.videoHeight || src.naturalHeight

@@ -37,7 +37,7 @@ final class AudioClip {
             clip.decode(new File(home,src),Math.round(from*SECOND),Math.round(to*SECOND),null);
             if(clip.enhance)clip.peak=new Dialogue().process(clip.pcm,clip.side,clip.frames,clip.rate);
             tmp=File.createTempFile("nagi-",".m4a",home);
-            clip.encode(tmp,!p.optBoolean("whole",false));
+            clip.encode(tmp,!p.optBoolean("whole",false) && !(p.optBoolean("preview") && p.optBoolean("analysis")));
             if(tmp.length()<64||home!=app.current||app.moving.get())throw new IOException();
             // Preview the actual AAC output, including speech enhancement.
             // The temporary file is discarded in finally, even on cancellation.

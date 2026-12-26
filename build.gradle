@@ -2,6 +2,10 @@ plugins {
     id 'com.android.application' version '8.9.2'
 }
 
+if (providers.gradleProperty('nagiOutput').isPresent()) {
+    layout.buildDirectory.set(file(providers.gradleProperty('nagiOutput').get()))
+}
+
 android {
     namespace 'local.nagi.immersao.mobile'
     compileSdk 35
@@ -10,7 +14,7 @@ android {
         minSdk 26
         targetSdk 35
         versionName new groovy.json.JsonSlurper().parse(file('package.json')).version
-        versionCode 263
+        versionCode 264
     }
     sourceSets {
         main {

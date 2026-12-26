@@ -282,6 +282,18 @@ public final class Main extends Activity implements Pairing.Device {
         @JavascriptInterface public String cloudData(){return cloud.read();}
         @JavascriptInterface public void newCloud(){runOnUiThread(()->cloud.pick(true));}
         @JavascriptInterface public void sync(String delta){cloud.sync(delta);}
+        @JavascriptInterface public String mediaSizes(String paths){
+            org.json.JSONArray sizes=new org.json.JSONArray();
+            try{
+                org.json.JSONArray files=new org.json.JSONArray(paths);
+                for(int i=0;i<Math.min(128,files.length());i++){
+                    String path=files.optString(i);
+                    File f=new File(current,path);
+                    sizes.put(path.matches(MEDIA)&&f.isFile()?f.length():-1);
+                }
+            }catch(org.json.JSONException ignored){}
+            return sizes.toString();
+        }
         @JavascriptInterface public int pages(String path){
             if(!path.matches(MEDIA))return 0;
             File file=new File(current,path);

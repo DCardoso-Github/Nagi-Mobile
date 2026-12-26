@@ -45,8 +45,10 @@ try {
   }
   Get-Content -Encoding UTF8 THIRD_PARTY/*.txt | Set-Content -LiteralPath "$build\assets\notices.txt" -Encoding UTF8
   Invoke-AndroidBuildTool '.\node_modules\.bin\esbuild.cmd' @('android/app.js','--bundle','--platform=browser','--target=chrome87','--loader:.txt=text','--minify',"--outfile=$build\assets\app.js")
-  Invoke-AndroidBuildTool $gradle @('--console=plain',"-PnagiAssets=$build\assets",'testReleaseUnitTest','assembleRelease')
-  $unsigned = "$pwd\build\outputs\apk\release\NagiMobile-release-unsigned.apk"
+  # Keep the new release independent of previously opened DEX files on Windows.
+  $output = Join-Path "$pwd\build" ([IO.Path]::GetFileNameWithoutExtension($target))
+  Invoke-AndroidBuildTool $gradle @('--console=plain',"-PnagiAssets=$build\assets","-PnagiOutput=$output",'testReleaseUnitTest','assembleRelease')
+  $unsigned = "$output\outputs\apk\release\NagiMobile-release-unsigned.apk"
   if (!(Test-Path -LiteralPath $unsigned)) {throw 'O APK de distribuição não foi gerado.'}
   if (!$SigningDirectory) { $SigningDirectory=$Sdk }
   New-Item -ItemType Directory -Force -Path $SigningDirectory | Out-Null

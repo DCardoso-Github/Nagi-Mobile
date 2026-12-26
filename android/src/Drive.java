@@ -130,6 +130,7 @@ final class Drive {
             case "tmdbRemove":return catalog().edit().remove("tmdb").commit();
             case "episodeChapters":return EpisodeChapters.inspect(app,p);
             case "skipTimes":return EpisodeChapters.lookup(app,p);
+            case "frame":return VideoFrame.read(app,p);
             case "clip":return AudioClip.create(app,p);
             case "status":return status();
             case "begin":

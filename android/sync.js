@@ -9,7 +9,7 @@ export function changes(log, works) {
       ).values(),
     ],
     cards: log.cards.map(
-      ({ id, sense, term, reading, definition, source, created, deck, mastery, kind, labels, rich, suspended, memo, related, richMemo }) => ({
+      ({ id, sense, term, reading, definition, source, created, deck, mastery, kind, labels, rich, suspended, memo, related, richMemo, exampleOrder }) => ({
         id,
         sense,
         term,
@@ -26,6 +26,7 @@ export function changes(log, works) {
         rich: rich||'',
         richMemo: richMemo||'',
         suspended: suspended===1?1:0,
+        ...(typeof exampleOrder==='string'?{exampleOrder}:{}),
       }),
     ),
     examples: log.examples.map(({ id, card, work, sentence, target, offset16, pos, created }) => ({
@@ -84,7 +85,7 @@ export function combine(db, log, peers) {
       continue
     const row = cards.get(id) || { id, due: 0, reps: 0 }
     const extras={}
-    for(const key of ['labels','rich','related','memo','richMemo','mastery','sense'])if(typeof body[key]==='string')extras[key]=body[key]
+    for(const key of ['labels','rich','related','memo','richMemo','mastery','sense','exampleOrder'])if(typeof body[key]==='string')extras[key]=body[key]
     if(Number.isSafeInteger(body.created))extras.created=body.created
     cards.set(id, { ...row, ...extras, term, reading, definition, deck, source, kind })
     if (body.suspended === 1) suspended.add(id)

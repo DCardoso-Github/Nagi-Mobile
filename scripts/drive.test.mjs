@@ -146,10 +146,12 @@ test('Primeira conexão inclui o pacote da rede e respeita dados já sincronizad
   other.cards.card.body.labels='nuvem'
   const next=publishJournal({...p,peers:[other]},log,data,[])
   assert.equal(next.cards.card,undefined)
-  log.edits.card={definition:'firmamento'}
+  log.edits.card={definition:'firmamento',exampleOrder:'["example"]'}
   const edited=publishJournal({...p,peers:[other]},log,data,[])
   assert.equal(edited.cards.card.body.labels,'nuvem')
   assert.equal(edited.cards.card.body.definition,'firmamento')
+  assert.equal(edited.cards.card.body.exampleOrder,'["example"]')
+  assert.equal(edited.reviews.length,first.reviews.length)
 })
 
 test('o catálogo e o cliente de nuvem excluem originais e anexos de obras',async()=>{

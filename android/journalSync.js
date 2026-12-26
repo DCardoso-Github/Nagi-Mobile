@@ -43,7 +43,7 @@ export function publishJournal({previous,device,vault,peers=[]}, log,db,baseline
   }
   for(const type of ['cards','examples']){
     const edits=type==='cards'?log.edits:log.sampleEdits
-    const allowed=type==='cards'?['term','reading','deck','definition','kind','source','labels','rich','suspended']:['sentence','target','offset16']
+    const allowed=type==='cards'?['term','reading','deck','definition','kind','source','labels','rich','suspended','exampleOrder']:['sentence','target','offset16']
     const old=new Map(),known=new Map()
     for(const peer of peers)for(const [id,row] of Object.entries(peer[type]||{})){
       const here=known.get(id)
