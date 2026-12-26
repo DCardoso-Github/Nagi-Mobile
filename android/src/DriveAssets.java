@@ -58,6 +58,8 @@ final class DriveAssets {
             File file=new File(app.current,path);
             if(file.isFile()&&file.length()>0)resources.put(item.put("stamp",stamp(file)));
         }
+        JSONArray excluded=app.lexicon.removed();
+        for(int i=0;i<excluded.length();i++) resources.put(new JSONObject().put("slot","removed").put("id",excluded.getString(i)));
         JSONArray dictionaries=new JSONArray(app.lexicon.list());
         for(int i=0;i<dictionaries.length();i++){
             JSONObject d=dictionaries.getJSONObject(i);
@@ -73,6 +75,9 @@ final class DriveAssets {
         if((op.equals("prepare")||op.equals("digest"))&&!id.matches("(voice|word|image|dictionary|bank):.+"))throw new IOException();
         switch(op){
             case "sources":return sources(p);
+            case "removeDictionary":
+                try{return app.lexicon.uninstall(p.getString("title"),p.optString("stamp"),p.optBoolean("restore"));}
+                catch(Exception e){throw new IOException("Nagi · Não foi possível atualizar os dicionários. Confira o espaço disponível e tente novamente.");}
             case "prepare":{
                 if(id.startsWith("dictionary:"))current=exportDictionary(id.substring(11));
                 else if(id.equals("bank:pronunciation"))current=new File(app.current,"pronunciation.sqlite");
@@ -154,6 +159,8 @@ final class DriveAssets {
         throw new IOException("Nagi · Este pacote não contém entradas exportáveis.");
     }
     private void installDictionary(File file,String title)throws Exception{
+        JSONArray excluded=app.lexicon.removed();
+        for(int i=0;i<excluded.length();i++)if(title.equals(excluded.getString(i)))return;
         app.current.mkdirs();
         try(BufferedReader in=new BufferedReader(new InputStreamReader(new GZIPInputStream(new FileInputStream(file)),UTF_8));
             SQLiteDatabase db=SQLiteDatabase.openOrCreateDatabase(app.lexicon.file(),null)){

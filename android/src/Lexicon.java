@@ -164,7 +164,64 @@ String levels(){
         db.execSQL("INSERT INTO cloud_packages SELECT dict,count(*),0 FROM terms GROUP BY dict");
         if(hasTable(db,"meta"))db.execSQL("INSERT OR IGNORE INTO cloud_packages SELECT dict,count(*),0 FROM meta GROUP BY dict");
     }
+    JSONArray removed(){
+        JSONArray items=new JSONArray();
+        if(file().isFile())try(SQLiteDatabase db=Main.resource(file())){
+            if(hasTable(db,"removed_packages"))try(Cursor c=db.rawQuery("SELECT title FROM removed_packages ORDER BY title",null)){
+                while(c.moveToNext())items.put(c.getString(0));
+            }
+        }
+        return items;
+    }
+    // A title can exist in both the imported bundle and the personal database.
+    // Update both inventories and the local download exclusion atomically.
+    boolean uninstall(String title,String stamp,boolean restore)throws Exception{
+        if(title.isEmpty()||title.length()>300)throw new IOException();
+        synchronized(app){
+            File bundle=new File(app.current,"dictionary.sqlite");
+            app.closeResources();
+            if(!restore){
+                JSONArray items=new JSONArray(list());
+                boolean found=false;
+                for(int i=0;i<items.length();i++){
+                    JSONObject item=items.getJSONObject(i);
+                    if(title.equals(item.getString("title")) && stamp.equals(item.getString("stamp")))found=true;
+                }
+                if(!found)throw new IOException("Nagi · O dicionário mudou. Abra a lista novamente.");
+            }
+            app.current.mkdirs();
+            try(SQLiteDatabase db=SQLiteDatabase.openOrCreateDatabase(file(),null)){
+                try{db.execSQL("PRAGMA trusted_schema=OFF");}catch(Exception ignored){}
+                if(!restore && bundle.isFile())db.execSQL("ATTACH DATABASE ? AS pack",new Object[]{bundle.getAbsolutePath()});
+                db.beginTransaction();
+                try{
+                    db.execSQL("CREATE TABLE IF NOT EXISTS removed_packages(title TEXT PRIMARY KEY)");
+                    if(restore)db.delete("removed_packages","title=?",new String[]{title});
+                    else{
+                        db.execSQL("CREATE TABLE IF NOT EXISTS terms(term TEXT,reading TEXT,definition TEXT,dict TEXT,score INTEGER)");
+                        ensureInventory(db);
+                        for(String prefix:new String[]{"main","pack"}){
+                            if(prefix.equals("pack")&&!bundle.isFile())continue;
+                            Set<String> tables=new HashSet<>();
+                            try(Cursor c=db.rawQuery("SELECT name FROM "+prefix+".sqlite_master WHERE type='table'",null)){
+                                while(c.moveToNext())tables.add(c.getString(0));
+                            }
+                            for(String table:new String[]{"terms","meta","cloud_packages","packages","preferences"}){
+                                if(!tables.contains(table))continue;
+                                String key=table.equals("terms")||table.equals("meta")?"dict":"title";
+                                db.execSQL("DELETE FROM "+prefix+"."+table+" WHERE "+key+"=?",new Object[]{title});
+                            }
+                        }
+                        db.execSQL("INSERT OR IGNORE INTO removed_packages VALUES(?)",new Object[]{title});
+                    }
+                    db.setTransactionSuccessful();
+                }finally{db.endTransaction();}
+            }
+            return true;
+        }
+    }
     static void remember(SQLiteDatabase db,String title,int count){
+        if(hasTable(db,"removed_packages"))db.delete("removed_packages","title=?",new String[]{title});
         db.execSQL("INSERT OR REPLACE INTO cloud_packages VALUES(?,?,?)",new Object[]{title,count,System.currentTimeMillis()});
     }
     String list(){

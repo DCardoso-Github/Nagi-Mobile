@@ -76,6 +76,7 @@ try {
         html: 'text/html',
         json: 'application/json',
         png: 'image/png',
+        svg: 'image/svg+xml',
         woff2: 'font/woff2',
         css: 'text/css',
         txt: 'text/plain',
@@ -125,6 +126,10 @@ try {
     await expect(p.locator('#app')).toContainText('Estude japonês')
     await shot('start')
     await click('dict')
+    await p.getByRole('button',{name:'Excluir Teste'}).tap()
+    await expect(p.locator('#confirm-delete')).toHaveCount(1)
+    await click('close','#popup')
+    await expect(p.locator('[data-dict]')).toHaveCount(1)
     await p.fill('#q', '朝')
     await click('find')
     await expect(p.locator('#entries')).toContainText('manhã')
@@ -133,6 +138,9 @@ try {
     await p.getByRole('button',{name:'将来',exact:true}).tap()
     await expect(p.locator('#entries')).toContainText('将来の説明')
     await p.locator('#settings').tap()
+    await click('providers')
+    await expect(p.locator('#tmdb-token')).toHaveAttribute('type','password')
+    await click('close','#popup')
     await click('pref')
     await p.locator('#pref-theme').selectOption('Escuro')
     await click('save-options', '#popup')
@@ -467,6 +475,7 @@ try {
         id:'movie-'+n,title:'Hoshizora 第'+n+'話',path:'media/test'+n+'.mp4',kind:'Vídeo',changed:Date.now()
       }))), '')
     })
+    await expect(p.locator('#catalog-provider option')).toHaveCount(3)
     const confirm=p.locator('#catalog-confirm')
     await expect(confirm).toBeDisabled()
     await expect(p.locator('#catalog-items img')).toHaveCount(1)

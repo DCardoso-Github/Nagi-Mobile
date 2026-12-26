@@ -1,5 +1,5 @@
 import { activeChapter, chapterName, createChapterIndex } from './episodeChapters.js'
-import {groupImports, identifyGroups, coverUrl} from './catalog.js'
+import {groupImports, identifyGroups, coverUrl, displayTitle, seriesName} from './catalog.js'
 import {openTiming, cancelTiming, parseText, setTimings, seekSentence, fileReference} from './subtitlePanel.js'
 import {phrases,cleanSubtitle,correctCaption} from './japaneseCaption.js'
 import {activity} from './activity.js'
@@ -35,7 +35,7 @@ window.networkProgress=(sent,total)=>{
 import { changes, combine } from './sync.js'
 import { unzipSync, strFromU8 } from 'fflate'
 const $ = (q) => document.querySelector(q)
-import { grades, gradeName, evidence, studyReference, queryForm } from './reference.js'
+import { grades, gradeName, evidence, studyReference, queryForm, levelLabel } from './reference.js'
 import { daily, defaults, groups, schedule, syllabus, preferences } from './study.js'
 import { btn, esc, icon, tabs, tile, tool, title, sections, options, select, dailyView } from './ui.js'
 const uid = () =>
@@ -203,7 +203,7 @@ function init() {
   const history=activity(db,{...log,trash:{}},cloud)
   consumption = history.sessions
   stats = daily({sessions:consumption,reviews})
-  sourceTitles=new Map(history.works.map(w=>[w.id,w.title]))
+  sourceTitles=new Map(history.works.map(w=>[w.id,displayTitle(w.title)]))
   const local=new Map([...db.works,...log.library].filter(w=>asset(w.path)).map(w=>[w.id,w]))
   shelf=history.works.filter(w=>w.kind!=='Estudo'&&(local.has(w.id)||cloud.some(p=>p.works?.some(a=>a.id===w.id)))).map(w=>{
     const file=local.get(w.id),attachments=log.attach[w.id]||{}
@@ -211,7 +211,7 @@ function init() {
       log.marks[w.id]=w.marks.map(({pos,label})=>({position:pos,label}))
       log.markedAt[w.id]=w.marksAt
     }
-    return {...file,...attachments,...w,path:file?.path||'',subtitle:asset(attachments.subtitle)||asset(file?.subtitle),remote:!file}
+    return {...file,...attachments,...w,title:displayTitle(w.title),path:file?.path||'',subtitle:asset(attachments.subtitle)||asset(file?.subtitle),remote:!file}
   })
   works = openShelf().sort(byRecent)
   importedIdentities=new Map((db.identifications || []).map(row=>[row.work,row]))
@@ -927,7 +927,7 @@ function manageWork(i) {
       '>Favorita</label>' +
       btn('save-work', 'Salvar alterações', 'primary', i) +
       '<div class="list">' +
-      tile('identify-work','search', w.details?.identity?.result?'Atualizar metadados':'Identificar obra', 'Pesquisar no AniList e escolher a capa',i) +
+      tile('identify-work','search', w.details?.identity?.result?'Atualizar metadados':'Identificar obra', 'Pesquisar nos catálogos e escolher a capa',i) +
       (localVideo(w)?tile('chapters','Vídeo','Capítulos do episódio',chapterStatus(w),i):'') +
       tile('cover', 'library', w.cover ? 'Trocar capa' : 'Adicionar capa', 'JPG, PNG ou WebP', i) +
       (['Vídeo', 'Escuta', 'Novel'].includes(w.kind)
@@ -1004,6 +1004,7 @@ function settings() {
         .map(([id, label, hint], i) => tile('pref', id, label, hint, i + 4))
         .join('') +
       tile('dict', 'dict', 'Dicionários', 'Importação e fontes de consulta') +
+      tile('providers','search','Identificação de obras','AniList, TVmaze, TMDB e códigos IMDb') +
       tile('tools', 'data', 'Dados e backup', 'Arquivos, restauração e lixeira') +
       tile('sync', 'sync', 'Sincronização e atualizações', 'Nagi Mobile ' + (Nagi.version?.() || '')) +
       tile('notices', 'info', 'Créditos e licenças') +
@@ -1150,18 +1151,19 @@ function trashPage() {
 }
 function explorer() {
   const used = new Set(cards.map((c) => c.id))
-  const sources = [
-    ...new Set(
-      examples
-        .filter((e) => used.has(e.card) && sourceTitles.has(e.work) && e.work !== mobileSource.id)
-        .map((e) => e.work),
-    ),
-  ]
-  const folders = [...new Set(cards.map((c) => c.deck))].sort()
-  const workCards = new Map()
-  for (const e of examples) {
-    if (!workCards.has(e.work)) workCards.set(e.work, new Set())
-    workCards.get(e.work).add(e.card)
+  const folders = [...new Set(cards.map(c => c.deck))].sort()
+  const workCards = new Map(), sources = new Map()
+  const byId = new Map([...db.works,...log.works,...shelf].map(w=>[w.id,w]))
+  for(const e of examples){
+    const w=byId.get(e.work)
+    if(!w || !used.has(e.card) || !sourceTitles.has(e.work) || e.work===mobileSource.id)continue
+    const name=seriesName(w.title)
+    const key=JSON.stringify([w.kind,name.normalize('NFKC')])
+    if(!workCards.has(key)){
+      workCards.set(key,new Set())
+      sources.set(key,name)
+    }
+    workCards.get(key).add(e.card)
   }
   screen(
     'cards',
@@ -1176,10 +1178,10 @@ function explorer() {
         'Todos',
         'Situação',
       ) +
-      (sources.length
+      (sources.size
         ? select(
             'work-filter',
-            [['', 'Obras'], ...sources.map((id) => [id, sourceTitles.get(id)])],
+            [['', 'Obras'], ...Array.from(sources).sort((a,b)=>a[1].localeCompare(b[1],'ja'))],
             '',
             'Obra',
           )
@@ -1213,7 +1215,7 @@ function explorer() {
             'view-card',
             c.kind === 'grammar' ? 'language' : 'cards',
             c.term + (c.term !== c.reading ? '  ·  ' + c.reading : ''),
-            c.deck +
+            [c.deck,levelLabel(c)].filter(Boolean).join(' · ') +
               '  ·  ' +
               (disabled.has(c.id)
                 ? 'Suspenso'
@@ -1252,7 +1254,7 @@ function cardDetails(i) {
   const history=reviews.filter(r=>r.card===c.id).sort((a,b)=>b.stamp-a.stamp)
   sheet(
     'Prévia do cartão',
-    '<div class="revealed stack card-preview"><small>'+esc(c.deck)+'</small>'+
+    '<div class="revealed stack card-preview"><small>'+esc([c.deck,levelLabel(c)].filter(Boolean).join(' · '))+'</small>'+
     '<div class="context'+(image?' illustrated':'')+'"><div class="headword" lang="ja"><b>'+
     esc(c.reading===c.term?'':c.reading)+'</b><div class="term">'+esc(c.term)+tool('listen-card','sound','Ouvir palavra',i)+
     '</div></div>'+(image?'<img alt="Cena da obra" src="'+image+'">':'')+'</div>'+
@@ -1429,6 +1431,7 @@ function topic(i) {
 }
 function dictionary() {
   const dicts = JSON.parse(Nagi.dictionaries?.() || '[]')
+  const removed = JSON.parse(Nagi.removedDictionaries?.()||'[]')
   screen(
     'dict',
     title('dict', 'Dicionário', tool('import', 'add', 'Instalar dicionário', 'dictionary')) +
@@ -1455,14 +1458,38 @@ function dictionary() {
             (log.hiddenDictionaries.includes(title) ? '' : 'checked') +
             '></label><div class="dict-moves">'+[-1,1].map(step=>
               '<button class="icon" aria-label="'+(step<0?'Subir ':'Descer ')+esc(title)+'" data-move="'+step+'" data-source="'+i+'" '+
-              (dicts[i+step]?'':'disabled')+'>'+icon('next')+'</button>').join('')+'</div></div>',
+              (dicts[i+step]?'':'disabled')+'>'+icon('next')+'</button>').join('')+
+              '<button class="icon dict-delete" aria-label="Excluir '+esc(title)+'" data-delete="'+i+'">'+icon('trash')+'</button></div></div>',
         )
         .join('') +
       '</div>' +
+      (removed.length?'<details class="box"><summary>Removidos deste aparelho · '+num(removed.length)+'</summary>'+
+        removed.map((name,i)=>'<div class="row line"><span>'+esc(name)+'</span><button class="link" data-restore="'+i+'">Permitir download</button></div>').join('')+'</details>':'')+
       '<small>O catálogo de JLPT e Jōyō e os cartões salvos também ficam disponíveis offline.</small>',
   )
   $('#q').onkeydown = (e) => {
     if (e.key === 'Enter') search()
+  }
+  const manage=async (item,restore=false)=>{
+    if(drive.running())return notify('Aguarde a sincronização em andamento.')
+    const y=window.scrollY
+    try{
+      await drive.native('removeDictionary',{title:item.title,stamp:item.stamp,restore})
+      if(page==='dict'){dictionary();window.scrollTo(0,y)}
+      notify(restore?'Download permitido na próxima sincronização.':'Dicionário removido deste aparelho.')
+      if(restore)scheduleDrive()
+    }catch(e){notify(e.message)}
+  }
+  for(const button of document.querySelectorAll('[data-delete]')){
+    button.onclick=()=>{
+      const item=dicts[+button.dataset.delete]
+      sheet('Excluir dicionário','<b>'+esc(item.title)+'</b><p>Remover deste aparelho e impedir o download automático? Seus cartões e as cópias em outros dispositivos serão preservados.</p>'+
+        '<button class="again" id="confirm-delete">Excluir deste aparelho</button>'+btn('close','Cancelar','sub'))
+      $('#confirm-delete').onclick=()=>{closeDialog();void manage(item)}
+    }
+  }
+  for(const button of document.querySelectorAll('[data-restore]')){
+    button.onclick=()=>manage({title:removed[+button.dataset.restore]},true)
   }
   for(const button of document.querySelectorAll('[data-move][data-source]')){
     button.onclick=()=>{
@@ -1540,7 +1567,7 @@ function search() {
             '<b>' +
               esc(r.term + ' ・ ' + r.reading) +
               '</b><small>' +
-              esc(r.source) +
+              esc([r.source,levelLabel(r)].filter(Boolean).join(' · ')) +
               '</small>' +
               '<div class="meaning" lang="ja">' +
               definition(r.definition) +
@@ -2067,7 +2094,7 @@ function readerIndex() {
   const rows = r.cues || r.lines || r.pages?.map((x) => x.body) || []
   $('#player')?.pause()
   sheet(
-    'Navegar',
+    r.cues?'Transcrição':'Navegar',
     '<label>Ir para ' +
       (r.count ? (r.manga ? 'a página' : 'o trecho') : 'a posição em segundos') +
       '<div class="filters"><input type="number" id="jump" min="' +
@@ -2084,7 +2111,7 @@ function readerIndex() {
         : '') +
       (rows.length
         ? '<label>' +
-          (r.cues ? 'Transcrição' : 'Buscar na obra') +
+          (r.cues ? num(rows.length)+' falas' : 'Buscar na obra') +
           '<input id="find-line" type="search" placeholder="Procurar trecho"></label><div class="list" id="passages"></div>'
         : ''),
   )
@@ -2097,7 +2124,10 @@ function readerIndex() {
         text = (r.cues ? line.body : line) || '',
         pos = r.cues ? Math.max(0,line.position + log.prefs.delay) : j
       if (!text || (!q && pos < r.position - (r.cues ? 12 : 2)) || !text.toLowerCase().includes(q)) continue
-      found.push(tile('jump', 'text', text.slice(0, 84), r.cues ? fmt(pos) : String(j + 1), pos))
+      if(r.cues){
+        const active=r.position>=pos && r.position<(line.end||rows[j+1]?.position||line.position+9)+log.prefs.delay
+        found.push(btn('jump','<time>'+fmt(pos)+'</time><span lang="ja">'+esc(text)+'</span>','transcript-row'+(active?' current':''),pos))
+      }else found.push(tile('jump','text',text.slice(0,84),String(j+1),pos))
     }
     $('#passages').innerHTML = found.join('') || '<p class="empty">Nenhum trecho encontrado.</p>'
   }
@@ -2326,10 +2356,11 @@ async function read(w) {
           for(const part of sections){
             const button=document.createElement('button')
             button.type='button'
-            button.textContent=part.label
+            button.textContent=part.label.replace(/^Chapter\s+0*(\d+)$/i,'Capítulo $1')
             const times=document.createElement('small')
             times.textContent=fmt(part.start)+' – '+fmt(part.end)+(part.source==='estimate'?' · estimativa':'')
-            button.append(times)
+            button.title=times.textContent
+            button.setAttribute('aria-label',button.textContent+' · '+times.textContent)
             button.dataset.kind=part.type
             button.onclick=()=>seekSection(part.start)
             nav.append(button)
@@ -2600,6 +2631,38 @@ function updateOptions(i, reset) {
   else go(page)
   notify('Preferências salvas.')
 }
+function providers() {
+  const linked=Nagi.tmdbReady?.()
+  sheet('Identificação de obras',
+    '<label class="auto"><input type="checkbox" id="catalog-online" '+(Nagi.catalogue?.()===false?'':'checked')+'>Identificar obras online</label>'+
+    '<p>Pesquise no AniList ou escolha TVmaze para séries. Para buscar pelo IMDb, cole o código ou o link no TVmaze ou no TMDB.</p>'+
+    '<div class="stack box"><img alt="TMDB" width="104" src="tmdb.svg"><b>'+(linked?'TMDB conectado':'Filmes e séries')+'</b>'+
+    '<p class="hint">O token de leitura fica protegido neste aparelho. Ele não acompanha os cartões na sincronização.</p>'+
+    '<button id="tmdb-site" class="link">Obter token no TMDB</button>'+
+    '<form id="tmdb-form" class="stack"><label>API Read Access Token<input id="tmdb-token" autocomplete="off" spellcheck="false" type="password" maxlength="8192" required></label>'+
+    '<button class="primary" type="submit">Validar e salvar</button></form>'+
+    (linked?'<button class="link" id="tmdb-unlink">Remover token</button>':'')+'<small id="tmdb-state" role="status"></small></div>'+
+    '<small>This product uses the TMDB API but is not endorsed or certified by TMDB.</small>'+
+    '<small>Dados adaptados do TVmaze (www.tvmaze.com), sob licença CC BY-SA.</small>')
+  $('#catalog-online').onchange=e=>Nagi.setCatalogue(e.target.checked)
+  $('#tmdb-site').onclick=()=>Nagi.tmdbSettings()
+  const state=$('#tmdb-state')
+  const submit=async remove=>{
+    const input=$('#tmdb-token')
+    const token=input.value
+    input.value=''
+    state.textContent=remove?'Removendo…':'Validando…'
+    const buttons=$('#popup').querySelectorAll('#tmdb-form button,#tmdb-unlink')
+    buttons.forEach(b=>b.disabled=true)
+    try{
+      if(!await drive.native(remove?'tmdbRemove':'tmdbSave',remove?{}:{token}))throw Error('Não foi possível salvar.')
+      if(state.isConnected)providers()
+      notify(remove?'Token removido.':'TMDB conectado.')
+    }catch(e){state.textContent=e.message;buttons.forEach(b=>b.disabled=false)}
+  }
+  $('#tmdb-form').onsubmit=e=>{e.preventDefault();void submit(false)}
+  if(linked)$('#tmdb-unlink').onclick=()=>submit(true)
+}
 function action(a, key, i) {
   switch (a) {
     case 'batch':
@@ -2621,7 +2684,7 @@ function action(a, key, i) {
             tile('import', 'folder', 'Escolher arquivos', 'Vídeos, livros, mangás e áudio', 'library') +
             tile('import','folder','Importar pasta de vídeos','Episódios e legendas da mesma pasta','libraryFolder') +
             tile('file', 'download', 'Importar pacote .nagi', 'Coleção do Desktop') +
-            '</div><label class="auto"><input id="catalogue" type="checkbox" '+(Nagi.catalogue?.()===false?'':'checked')+'>Buscar título japonês no AniList</label><p class="hint">A consulta envia apenas o nome da série. Escolha uma capa e confirme para aplicar a ficha às partes compatíveis do lote.</p><p class="hint">Escolha uma pasta de vídeos ou selecione os episódios junto com suas legendas. O Nagi combina os nomes e prioriza as faixas em japonês.</p>',
+            '</div><label class="auto"><input id="catalogue" type="checkbox" '+(Nagi.catalogue?.()===false?'':'checked')+'>Identificar obras online</label><p class="hint">A consulta envia apenas o nome da série. Escolha uma capa e confirme para aplicar a ficha às partes compatíveis do lote.</p><p class="hint">Escolha uma pasta de vídeos ou selecione os episódios junto com suas legendas. O Nagi combina os nomes e prioriza as faixas em japonês.</p>',
         ) || true
       )
     case 'import':
@@ -2637,6 +2700,7 @@ function action(a, key, i) {
           btn('close', 'Cancelar'),
       )
       break
+    case 'providers':providers();break
     case 'notices':
       sheet('Créditos e licenças', '<div id="licenses">Carregando…</div>')
       fetch('notices.txt')
@@ -2654,7 +2718,7 @@ function action(a, key, i) {
       break
     case 'identify-work':
       if(Nagi.catalogue?.()===false){
-        sheet('Identificar obra','<p>Permitir a consulta pelo título no AniList para selecionar os metadados e a capa?</p>'+btn('allow-identify','Ativar consultas','primary',i))
+        sheet('Identificar obra','<p>Permitir a consulta pelo título nos catálogos para selecionar os metadados e a capa?</p>'+btn('allow-identify','Ativar consultas','primary',i))
       }else identifyWorks([[works[i]]])
       break
     case 'allow-identify':

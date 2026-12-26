@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { changes, combine } from '../android/sync.js'
 import { alignSubtitles, speechIntervals, adjacentCue } from '../android/subtitleSync.js'
-import { correctCaption, phrases } from '../android/japaneseCaption.js'
+import { cleanSubtitle, correctCaption, phrases } from '../android/japaneseCaption.js'
 
 test('aligns subtitles with a second track or the detected speech and skips gaps',async()=>{
   const rows=Array.from({length:140},(_,i)=>{
@@ -75,4 +75,13 @@ test('Only later votes change the due date, malformed and unreferenced rows are 
   const result = combine(db,log,[doc])
   assert.equal(result.cards[0].due,60105)
   assert.equal(result.examples.length,0)
+})
+
+test('removes speaker labels, retains inner furigana and the selected offset',()=>{
+  const src='（砂藤(さとう)） だー！動くな死ぬって！ （峰田（みねた）） やだもう！ （峰田） こいつ動く！'
+  const clean=cleanSubtitle(src)
+  assert.equal(clean.includes('峰田'),false)
+  assert.equal(clean.includes('砂藤'),false)
+  assert.equal(correctCaption(src,'動く',src.lastIndexOf('動く')).offset16,clean.lastIndexOf('動く'))
+  assert.equal(cleanSubtitle('昨日は東京（とうきょう）へ行った。'),'昨日は東京（とうきょう）へ行った。')
 })

@@ -61,3 +61,17 @@ export function evidence(cards,manual,now=Date.now()){
   }
   return item => manual[item.id]?3:ranks.get(item.key)||0
 }
+
+let levels
+export function levelLabel(card) {
+  if(/^N[1-5]$/.test(card.level))return (card.levelEstimated?'≈':'')+card.level
+  if(!card.term)return ''
+  if(!levels)levels=new Map(studyReference().map(item=>[item.key,item.level]))
+  const key=card.kind==='grammar'?'g'+pattern(card.term):card.kind==='kanji'?'k'+variant(card.term):'v'+tag(card.term,card.reading)
+  const exact=levels.get(key)
+  if(exact)return exact
+  if(card.kind==='grammar'||card.term.length>24||card.source?.startsWith('JMnedict'))return ''
+  const kanji=[...variant(card.term)].map(c=>levels.get('k'+c)).filter(v=>/^N[1-5]$/.test(v))
+  if(kanji.length<2)return ''
+  return '≈'+kanji.sort()[0]
+}

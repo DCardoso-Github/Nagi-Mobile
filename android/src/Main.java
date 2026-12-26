@@ -74,10 +74,11 @@ public final class Main extends Activity implements Pairing.Device {
                 try{
                     if(!r.getUrl().toString().startsWith(HOME))throw new IOException();
                     String path=r.getUrl().getPath().substring(1);
+                    if(path.equals("tmdb.svg"))return new WebResourceResponse("image/svg+xml","utf-8",getAssets().open(path));
                     if(path.matches("(manrope|inter)\\.woff2"))return new WebResourceResponse("font/woff2",null,getAssets().open(path));
                     if(path.equals("catalog-search")) {
                         if(!getSharedPreferences("picker",0).getBoolean("catalogue",true))throw new IOException();
-                        return bytes("application/json",SeriesTitle.search(r.getUrl().getQueryParameter("title"),r.getUrl().getQueryParameter("kind")).toString().getBytes(StandardCharsets.UTF_8));
+                        return bytes("application/json",drive.searchCatalog(r.getUrl().getQueryParameter("provider"),r.getUrl().getQueryParameter("title"),r.getUrl().getQueryParameter("kind")).toString().getBytes(StandardCharsets.UTF_8));
                     }
                     if(path.equals("catalog-cover") && getSharedPreferences("picker",0).getBoolean("catalogue",true))
                         return bytes("image/jpeg",SeriesTitle.poster(r.getUrl().getQueryParameter("src"),getCacheDir()));
@@ -214,10 +215,18 @@ public final class Main extends Activity implements Pairing.Device {
             }
         });}
         @JavascriptInterface public void setCatalogue(boolean enable){getSharedPreferences("picker",0).edit().putBoolean("catalogue",enable).apply();}
+        @JavascriptInterface public boolean tmdbReady(){return drive.hasTmdb();}
+        @JavascriptInterface public void tmdbSettings(){
+            runOnUiThread(()->{
+                try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://www.themoviedb.org/settings/api")));}
+                catch(Exception e){fail(new IOException("Abra themoviedb.org/settings/api em seu navegador."));}
+            });
+        }
         @JavascriptInterface public boolean catalogue(){return getSharedPreferences("picker",0).getBoolean("catalogue",true);}
         @JavascriptInterface public void selectFile(String kind,String work){
             runOnUiThread(()->files.select(kind,work));
         }
+        @JavascriptInterface public String removedDictionaries(){return lexicon.removed().toString();}
         @JavascriptInterface public String dictionaries(){return lexicon.list();}
         @JavascriptInterface public String defaultHiddenDictionaries(){
             File bundled=new File(current,"dictionary.sqlite");

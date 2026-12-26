@@ -79,6 +79,13 @@ final class Drive {
         cipher.init(Cipher.DECRYPT_MODE,ks.getKey(ALIAS,null),new GCMParameterSpec(128,Base64.decode(parts[0],2)));
         return new String(cipher.doFinal(Base64.decode(parts[1],2)),UTF_8);
     }
+    private SharedPreferences catalog(){return app.getSharedPreferences("catalog-accounts",0);}
+    boolean hasTmdb(){return catalog().contains("tmdb");}
+    JSONArray searchCatalog(String provider,String query,String kind)throws Exception{
+        if(provider==null||provider.equals("anilist"))return SeriesTitle.search(query,kind);
+        String token=provider.equals("tmdb")&&hasTmdb()?protect(catalog().getString("tmdb",""),false):null;
+        return FilmCatalog.search(provider,query,token);
+    }
     static byte[] read(InputStream in,int max)throws Exception{
         try(InputStream stream=in;ByteArrayOutputStream out=new ByteArrayOutputStream()){
             Files.copy(stream,out,max);return out.toByteArray();
@@ -114,6 +121,13 @@ final class Drive {
     }
     Object run(String op,JSONObject p)throws Exception{
         switch(op){
+            case "tmdbSave":{
+                String key=p.getString("token").trim().replaceFirst("^Bearer +","").trim();
+                FilmCatalog.validate(key);
+                if(!catalog().edit().putString("tmdb",protect(key,true)).commit())throw new IOException();
+                return true;
+            }
+            case "tmdbRemove":return catalog().edit().remove("tmdb").commit();
             case "episodeChapters":return EpisodeChapters.inspect(app,p);
             case "skipTimes":return EpisodeChapters.lookup(app,p);
             case "clip":return AudioClip.create(app,p);

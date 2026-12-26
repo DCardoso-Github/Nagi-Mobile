@@ -31,6 +31,11 @@ final class SeriesTitle {
         }
         m.appendTail(cleaned);
         String title=cleaned.toString().replaceAll("\\s+"," ").replaceAll("^[ .-]+|[ .-]+$","");
+        Matcher number=Pattern.compile("^(.*?[\\p{IsHan}\\p{IsKatakana}\\p{IsHiragana}ー])\\s*(\\d{1,4})$").matcher(title);
+        if(number.matches()){
+            int n=Integer.parseInt(number.group(2));
+            if(n>1&&counters.contains("第"+n+"期"))title=number.group(1);
+        }
         series=title.isEmpty()?raw:title;
         suffix=title.isEmpty()||counters.isEmpty()?"":" "+String.join(" ",counters);
     }
@@ -68,7 +73,7 @@ final class SeriesTitle {
     }
 
     static byte[] poster(String url,File cache) throws Exception {
-        if(url==null||url.length()>400||!url.matches("https://s4?\\.anilist\\.co/[-a-zA-Z0-9._/]+\\.(?:jpe?g|png|webp)")) throw new IOException();
+        if(url==null||url.length()>400||!url.matches("https://(?:s4?\\.anilist\\.co|image\\.tmdb\\.org/t/p/w500|static\\.tvmaze\\.com/uploads/images)/[-a-zA-Z0-9._/]+\\.(?:jpe?g|png|webp)")) throw new IOException();
         byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(url.getBytes(UTF_8));
         File entry=new File(cache,"catalog-"+new java.math.BigInteger(1,digest).toString(16));
         if(entry.isFile())return Drive.read(new FileInputStream(entry),4000000);
