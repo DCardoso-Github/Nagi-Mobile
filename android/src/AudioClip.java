@@ -32,6 +32,7 @@ final class AudioClip {
             }
             if(!(from>=0 && from<to && to-from<=120 && to<10000000))throw new IOException();
             AudioClip clip=new AudioClip();
+            clip.selected=p.optInt("track",0);
             clip.enhance=p.optBoolean("enhance",false);
             clip.decode(new File(home,src),Math.round(from*SECOND),Math.round(to*SECOND),null);
             if(clip.enhance)clip.peak=new Dialogue().process(clip.pcm,clip.side,clip.frames,clip.rate);
@@ -64,6 +65,7 @@ final class AudioClip {
         new AudioClip().decode(file,0,21600L*SECOND,levels);
         return levels.result();
     }
+    private int selected;
     private void decode(File file,long from,long to,SpeechLevels levels)throws IOException{
         MediaExtractor source=new MediaExtractor();
         MediaCodec codec=null;
@@ -73,6 +75,7 @@ final class AudioClip {
             for(int i=0;i<source.getTrackCount();i++){
                 MediaFormat f=source.getTrackFormat(i);
                 if(f.getString(MediaFormat.KEY_MIME).startsWith("audio/")){
+                    if(selected-->0)continue;
                     source.selectTrack(i); track=f; break;
                 }
             }

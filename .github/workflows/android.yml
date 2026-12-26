@@ -45,7 +45,15 @@ jobs:
           # Once published the release, not the staging object, retains the APK.
           blob=$(jq -r .blob releases/android.json)
           [[ "$blob" =~ ^[0-9a-f]{40}$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/git/blobs/$blob" --jq .content | base64 --decode > "$apk"
+          # The bundled OCR model can exceed the API's single-object upload limit.
+          # Older manifests contain only the digest of a single staging object.
+          jq -er '(.parts // [.blob]) | if type == "array" and length > 0 and length <= 64 then .[] else error("invalid parts") end' releases/android.json > parts.txt
+          : > "$apk"
+          while IFS= read -r part; do
+            [[ "$part" =~ ^[0-9a-f]{40}$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/git/blobs/$part" --jq .content | base64 --decode >> "$apk"
+          done < parts.txt
+          test "$(git hash-object "$apk")" = "$blob"
           echo "$digest  $apk" > "$sums"
           sha256sum -c "$sums"
           sdk="$ANDROID_HOME/build-tools/35.0.0"

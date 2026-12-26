@@ -1,3 +1,6 @@
+import {seriesLook,setLook,partPanel,audioIndex,compare} from './partTools.js'
+import {mokuro,pageBody,editPage} from './panels.js'
+import {prepareQueue,preparationView} from './prepareQueue.js'
 import { activeChapter, chapterName, createChapterIndex } from './episodeChapters.js'
 import {groupImports, identifyGroups, coverUrl, displayTitle, seriesName} from './catalog.js'
 import {openTiming, cancelTiming, parseText, setTimings, seekSentence, fileReference} from './subtitlePanel.js'
@@ -30,7 +33,7 @@ window.networkProgress=(sent,total)=>{
   const bar=$('#lan-progress')
   if(bar&&total>0){bar.hidden=false;bar.value=sent*100/total}
   const node=$('#status')
-  if(node)node.textContent=sent===total?'Conferindo arquivos…':'Transferindo · '+Math.floor(100*sent/total)+'% de '+Math.ceil(total/1048576)+' MB'
+  if(node)node.textContent=(sent===total)?'Conferindo arquivos…':'Transferindo · '+Math.floor(100*sent/total)+'% de '+Math.ceil(total/1048576)+' MB'
 }
 import { changes, combine } from './sync.js'
 import { unzipSync, strFromU8 } from 'fflate'
@@ -142,6 +145,25 @@ let db = {},
   reader,
   locked = false,
   toastTimer
+const prepare=prepareQueue({
+  background:()=>locked||!!reader,
+  async probe(w){
+    const res=await fetch(asset(w.path),{headers:{Range:'bytes=0-0'}})
+    if(!res.ok)throw Error('Arquivo indisponível. Confira a origem.')
+    await res.body?.cancel()
+  },
+  async load(w){
+    if(w.kind==='Mangá'){
+      const pages=await mokuro(w,asset)
+      return pages.length?pages.filter(x=>x.length).length:(db.pages||[]).filter(p=>p.work===w.id&&p.body).length
+    }
+    const source={w}
+    if(w.kind==='Novel'&&w.bytes>24*1024*1024&&!w.subtitle&&!(db.passages||[]).some(p=>p.work===w.id))
+      return -1
+    await loadText(source,(db.passages||[]).filter(p=>p.work===w.id).sort((a,b)=>a.line-b.line))
+    return source.lines?.length||source.cues?.length||0
+  }
+})
 function notify(s) {
   clearTimeout(toastTimer)
   $('#toast').hidden = false
@@ -224,7 +246,8 @@ function init() {
   works = openShelf().sort(byRecent)
   importedIdentities=new Map((db.identifications || []).map(row=>[row.work,row]))
   importedCatalog=new Map((db.catalog || []).map(row=>[row.work,row.metadata]))
-  chapterIndex.observe(works.filter(localVideo).map(chapterJob))
+  prepare.observe(works)
+  if(!Nagi.conserving?.())chapterIndex.observe(works.filter(localVideo).map(chapterJob))
   pending()
 }
 async function boot() {
@@ -235,6 +258,8 @@ async function boot() {
     db = await (await fetch('nagi.json', { cache: 'no-store' })).json()
     init()
     go('home')
+    const pending=Nagi.pendingFiles?.()
+    if(pending&&pending!=='[]')window.filesDone('library',pending,'Importação recuperada.')
     if(!launched&&drive.account()){launched=true;void runDrive('drive-auto')}
   } catch (e) {
     $('#app').textContent = 'Não foi possível abrir a coleção. ' + e.message
@@ -369,7 +394,8 @@ function go(key) {
     '<div class="sync-metrics">'+metrics.map(([id,label,n])=>'<div>'+icon(id)+'<strong>'+num(n)+'</strong><small>'+label+'</small></div>').join('')+'</div>'+
     '<div class="split stack"><div class="stack">'+
     (!onLan?'<section class="box stack sync-account">'+drive.panel()+'</section>':
-      '<section class="box stack sync-account"><div class="eyebrow">Computador e Android</div><h2>Conectar pela rede local</h2><p class="hint">Na mesma rede Wi-Fi, abra Nuvem no computador e escolha Transferir obras. Cole a conexão ou digite os dois campos.</p>'+
+      '<section class="box stack sync-account"><div class="eyebrow">Computador e Android</div><h2>Conectar pela rede local</h2><p class="hint">Na mesma rede Wi-Fi, abra Nuvem no computador e escolha Transferir obras. Cole a conexão ou digite os dois campos. Se houver interrupção, reconecte com um novo código e os mesmos arquivos.</p>'+
+      (Nagi.freeBytes?'<small>'+Math.floor(Nagi.freeBytes()/1048576)+' MB livres neste aparelho</small>':'')+
       '<label>Endereço<input id="address" placeholder="192.168.1.12:52120" autocomplete="off"></label><label>Código de uso único<input id="code" placeholder="Cole aqui a conexão" autocomplete="off" autocapitalize="none" spellcheck="false"></label>'+
       btn('connect', 'Conectar', 'primary') +
       '<progress hidden id="lan-progress" max="100"></progress><p role="status" id="status" class="hint"></p></section>')+
@@ -1091,7 +1117,7 @@ function library() {
           '</div><div id="study-routes"></div><div class="grid" id="shelf"></div>'
         : '<div class="box stack"><h2>Monte sua biblioteca</h2><p class="hint">Escolha um ou mais arquivos no aparelho. Você pode associar uma capa, legenda ou narração depois.</p>' +
           tile('import', 'folder', 'Selecionar arquivos', 'EPUB, CBZ, PDF, vídeo e áudio', 'library') +
-          tile('import','folder','Importar pasta de vídeos','Episódios e legendas da mesma pasta','libraryFolder') +
+          tile('import','folder','Importar pasta de vídeos','Episódios e legendas da mesma pasta','libraryFolder') + folderActions() +
           '</div>'),
   )
   if (!works.length) return
@@ -1227,7 +1253,8 @@ function manageWork(i) {
   const w = works[i]
   sheet(
     'Detalhes da obra',
-    activitySummary(w) + '<label>Título<input id="work-title" value="' +
+    activitySummary(w) + preparationView(w,i) +
+      (w.alternatives?.length?btn('compare-subs','Conferir legendas','primary',i):'') + '<label>Título<input id="work-title" value="' +
       esc(w.title) +
       '" maxlength="240"></label>' +
       select(
@@ -1276,6 +1303,26 @@ window.fileProgress = () => {
   locked = true
   notify('Processando arquivos…')
 }
+function compareImports(rows,done){
+  const w=rows.find(w=>w.alternatives?.length)
+  if(!w)return done()
+  compare(w,{sheet,fmt,asset,choose(path){
+    const file=log.library.find(f=>f.id===w.id)
+    if(!file)return
+    file.subtitle=path
+    delete file.alternatives
+    if(log.attach[w.id])delete log.attach[w.id].subtitle
+    if(!store(false))return
+    go('library')
+    compareImports(rows.filter(x=>x.id!==w.id),done)
+  }})
+}
+function folderActions(){
+  if(!Nagi.checkFolder)return ''
+  return Nagi.hasFolder()?tile('recheck','refresh','Conferir pasta acompanhada','Importar somente arquivos novos ou atualizados')+
+    tile('forget-folder','close','Parar de acompanhar','Manter as obras já importadas'):
+    tile('import','folder','Acompanhar uma pasta','Permitir novas conferências neste aparelho','watch')
+}
 window.filesDone = (kind, data, message) => {
   locked = false
   const rows = JSON.parse(data)
@@ -1283,15 +1330,18 @@ window.filesDone = (kind, data, message) => {
   if (kind === 'library') {
     for (const row of rows) {
       const w = { ...row, position: 0, progress: '', status: 'Em andamento', cover: '', subtitle: asset(row.subtitle) }
+      if(log.library.some(f=>f.id===row.id))continue
       log.library.push(w)
       log.works.push(workRecord(w))
     }
-    store(false)
+    if(!store(false))return
+    Nagi.acceptedFiles?.()
     go('library')
-    if(Nagi.catalogue?.() && rows.length) {
-      const ids=new Set(rows.map(w=>w.id))
-      identifyWorks(groupImports(works.filter(w=>ids.has(w.id))))
-    } else if(drive.account())void runDrive('drive-auto')
+    const ids=new Set(rows.map(w=>w.id))
+    compareImports(works.filter(w=>ids.has(w.id)),()=>{
+      if(Nagi.catalogue?.() && rows.length)identifyWorks(groupImports(works.filter(w=>ids.has(w.id))))
+      else if(drive.account())void runDrive('drive-auto')
+    })
   } else if (['subtitle', 'narration', 'cover'].includes(kind)) {
     for (const row of rows) (log.attach[row.work] ??= {})[kind] = row.path
     store(false)
@@ -2203,18 +2253,18 @@ function repairOptions(edit, samples) {
   }
   initial()
 }
-function dialog(query = '', only = false, edit, lesson, scanAt) {
+function dialog(query = '', only = false, edit, lesson, scanAt, draft) {
   editId = edit?.id
   stopAudio()
   const sample = edit && examples.find((e) => e.card === edit.id)
-  const sentence = sample?.sentence || lesson?.example || reader?.text || ''
-  const clip = reader?.cue
+  const sentence = draft?.text || sample?.sentence || lesson?.example || reader?.text || ''
+  const clip = draft ? {position:draft.start,end:draft.end} : reader?.cue
   const track = $('#source audio') || $('#player')
   const fragment =
     track?.readyState && Number.isFinite(track.duration)
       ? {
-          start: Math.max(0, clip ? clip.position + log.prefs.delay - 0.18 : track.currentTime - 5),
-          end: Math.min(track.duration, clip ? clip.end + log.prefs.delay + 0.25 : track.currentTime + 0.6),
+          start: draft?.start ?? Math.max(0, clip ? clip.position + reader.prefs.delay - 0.18 : track.currentTime - 5),
+          end: draft?.end ?? Math.min(track.duration, clip ? clip.end + reader.prefs.delay + 0.25 : track.currentTime + 0.6),
         }
       : null
   const w = reader?.w || mobileSource
@@ -2266,7 +2316,7 @@ function dialog(query = '', only = false, edit, lesson, scanAt) {
             fragment.end.toFixed(2) +
             '"></label>' +
             tool('try-clip', 'play', 'Ouvir recorte') +
-            '</div><label class="auto"><input type="checkbox" id="clip-enhance" '+(log.prefs.enhanceVoice?'checked':'')+'>Realçar voz no cartão</label><small>Reduz o fundo ao salvar. A prévia toca o áudio original.</small>'
+            '</div><label class="auto"><input type="checkbox" id="clip-enhance" '+(log.prefs.enhanceVoice?'checked':'')+'>Realçar voz no cartão</label><small>Reduz o fundo ao salvar. Confira a faixa antes de salvar.</small>'
           : '') +
         (reader?.manga
           ? '<label>Arraste sobre a imagem para recortar o quadro.<canvas id="crop"></canvas></label>' +
@@ -2398,6 +2448,7 @@ async function loadText(r, rows) {
 
 function sampleMedia(row) {
   const panel=$('#sample-media'), w=row.w
+  if(panel)delete panel._draft
   panel.innerHTML='<small>'+esc(w.title)+' · '+(row.timed?fmt(row.position):
     (w.kind==='Mangá'?'Página ':'Trecho ')+(row.line+1))+'</small>'
   const path=asset(w.path)
@@ -2448,7 +2499,7 @@ function getClip() {
     notify('Confira o início e o fim do trecho. A duração máxima é de 2 minutos.')
     return null
   }
-  return { src: player.getAttribute('src'), start, end, enhance: $('#clip-enhance')?.checked ?? false }
+  return { src: player.getAttribute('src'), start, end, track: $('#sample-player') ? audioIndex(player) : ($('#sample-media')?._draft?.track ?? audioIndex(player)), enhance: $('#clip-enhance')?.checked ?? false }
 }
 function setupCrop() {
   const canvas = $('#crop'),
@@ -2591,7 +2642,9 @@ async function persistCard() {
 }
 async function saveExample({w,picked,clip,sentence,target,offset16,term,reading,definition,kind,deck,labels},destination,filters) {
   const now=Date.now()
-  const pos = picked?.position ?? ((reader?.position || 0) + ($('.page.second.selected') ? 1 : 0))
+  const pos = picked?.position ?? $('#sample-media')?._draft?.start ?? ((reader?.position || 0) + ($('.page.second.selected') ? 1 : 0))
+  const draft=$('#sample-media')?._draft
+  if(draft&&$('#player')?.seeking)return notify('Aguarde a imagem da fala.')
   const frame = $('video#sample-player')
   if (picked && frame && !frame.error && (frame.seeking || frame.readyState<2))
     return notify('Aguarde a prévia da imagem antes de salvar.')
@@ -2714,10 +2767,11 @@ function balance(player) {
   } catch {}
 }
 function applyReader() {
-  const p = log.prefs,
+  const p = reader.prefs,
     r = reader,
     el = $('#text'),
     player = $('#source audio') || $('#player')
+  el.style.setProperty('--ja',p.font==='Com serifa'?'serif':'sans-serif')
   el.style.fontSize = (r.cues ? p.subtitleSize : p.size) + 'px'
   el.style.lineHeight = p.line
   el.classList.toggle('vertical', p.vertical && !!r.lines)
@@ -2755,7 +2809,7 @@ function readerIndex() {
   const r = reader
   if (r.loading) return
   const saved = log.marks[r.w.id] || []
-  const rows = r.cues || r.lines || r.pages?.map((x) => x.body) || []
+  const rows = r.cues || r.lines || (r.manga?Array.from({length:r.count},(_,i)=>pageBody(r,i)):[])
   $('#player')?.pause()
   sheet(
     r.cues?'Transcrição':'Navegar',
@@ -2786,10 +2840,10 @@ function readerIndex() {
     for (let j = 0; j < rows.length && found.length < 80; j++) {
       const line = rows[j],
         text = (r.cues ? line.body : line) || '',
-        pos = r.cues ? Math.max(0,line.position + log.prefs.delay) : j
+        pos = r.cues ? Math.max(0,line.position + reader.prefs.delay) : j
       if (!text || (!q && pos < r.position - (r.cues ? 12 : 2)) || !text.toLowerCase().includes(q)) continue
       if(r.cues){
-        const active=r.position>=pos && r.position<(line.end||rows[j+1]?.position||line.position+9)+log.prefs.delay
+        const active=r.position>=pos && r.position<(line.end||rows[j+1]?.position||line.position+9)+reader.prefs.delay
         found.push(btn('jump','<time>'+fmt(pos)+'</time><span lang="ja">'+esc(text)+'</span>','transcript-row'+(active?' current':''),pos))
       }else found.push(tile('jump','text',text.slice(0,84),String(j+1),pos))
     }
@@ -2825,10 +2879,10 @@ document.addEventListener(
       Math.abs(dx) < Math.abs(dy) * 2 ||
       String(getSelection()) ||
       $('.vertical') ||
-      (log.prefs.zoom > 100 && reader.manga)
+      (reader.prefs.zoom > 100 && reader.manga)
     )
       return
-    turn(Math.sign(dx) * (reader.manga && log.prefs.rtl ? 1 : -1))
+    turn(Math.sign(dx) * (reader.manga && reader.prefs.rtl ? 1 : -1))
   },
   { passive: true },
 )
@@ -2886,7 +2940,7 @@ window.addEventListener('keydown',event=>{
   const player=$('#player')||$('#source audio')
   if(!player)return
   event.preventDefault()
-  seekSentence(reader,player,event.key==='ArrowRight'?1:-1,log.prefs.delay,event.shiftKey,turn)
+  seekSentence(reader,player,event.key==='ArrowRight'?1:-1,reader.prefs.delay,event.shiftKey,turn)
 },true)
 function remember() {
   if (!reader || reader.loading || !$('#shade').hidden || document.hidden) return
@@ -2955,6 +3009,7 @@ async function read(w) {
   const path = asset(w.path),
     ext = path.split('.').pop()
   const r = (reader = {
+    prefs:{...log.prefs,...seriesLook(w)},
     id: uid(),
     position: w.position || 0,
     w,
@@ -2982,6 +3037,17 @@ async function read(w) {
       btn('mine', icon('add') + 'Criar cartão', 'primary') +
       '</div></section>',
   )
+  function controls(){
+    partPanel(r,works,{sheet,fmt,notify,closeDialog,
+      create(d){
+        dialog('',false,undefined,undefined,undefined,d)
+        if($('#sample-media'))$('#sample-media')._draft=d
+      },
+      advance(next){
+        closeDialog();finishSession()
+        void read(next)
+      }})
+  }
   const rows = (db.passages || []).filter((x) => x.work === w.id).sort((a, b) => a.line - b.line)
   try {
     if (w.kind === 'Vídeo' || w.kind === 'Escuta') {
@@ -3092,15 +3158,15 @@ async function read(w) {
         const cues = r.cues
         r.position = player.currentTime
         $('#position').textContent = fmt(r.position)
-        const now = r.position - log.prefs.delay
+        const now = r.position - reader.prefs.delay
         if (r.cue && now >= r.cue.end && now - r.cue.end < 0.6) {
           const old = r.cue
           r.cue = null
-          if (log.prefs.repeat) {
-            player.currentTime = Math.max(0, old.position + log.prefs.delay)
+          if (reader.prefs.repeat) {
+            player.currentTime = Math.max(0, old.position + reader.prefs.delay)
             return
           }
-          if (log.prefs.pause) player.pause()
+          if (reader.prefs.pause) player.pause()
         }
         let lo = 0,
           hi = cues.length
@@ -3120,25 +3186,29 @@ async function read(w) {
       }
       $('#position').textContent = fmt(r.position)
       r.loading = false
+      controls()
       return
     }
     if (r.manga) {
       r.single = /^(png|jpg|jpeg|webp)$/.test(ext)
       r.count = r.single ? 1 : Nagi.pages(path)
       r.pages = (db.pages || []).filter((x) => x.work === w.id)
+      r.mokuro=await mokuro(w,asset).catch(()=>{notify('Confira o arquivo Mokuro. A leitura por área continua disponível.');return []})
+      if(r!==reader)return
+      $('#reading-box').insertAdjacentHTML('afterbegin',btn('edit-page','Ler e editar balões','sub'))
       $('#source').innerHTML =
         '<div id="spread"><img class="page selected" alt="Página do mangá"><img class="page second" alt="Página seguinte" hidden></div>'
       $('#spread').onclick = (e) => {
         const box = $('#source').getBoundingClientRect(),
           edge = (e.clientX - box.left) / box.width
-        if (log.prefs.tap && log.prefs.zoom <= 100 && (edge < 0.18 || edge > 0.82)) {
-          turn((edge < 0.18 ? 1 : -1) * (log.prefs.rtl ? 1 : -1))
+        if (reader.prefs.tap && reader.prefs.zoom <= 100 && (edge < 0.18 || edge > 0.82)) {
+          turn((edge < 0.18 ? 1 : -1) * (reader.prefs.rtl ? 1 : -1))
           return
         }
         if (!e.target.classList.contains('page')) return
         document.querySelectorAll('.page').forEach((el) => el.classList.toggle('selected', el === e.target))
         const selected = r.position + (e.target.classList.contains('second') ? 1 : 0)
-        r.text = r.pages.find((x) => x.number === selected + r.first)?.body || ''
+        r.text = pageBody(r,selected)
         $('#text').textContent = r.text
       }
     } else {
@@ -3165,6 +3235,7 @@ async function read(w) {
     if (!r.count) throw Error('Sem páginas disponíveis neste arquivo.')
     r.loading = false
     applyReader()
+    controls()
   } catch (e) {
     if (r === reader) {
       $('#source').textContent = 'Não foi possível abrir esta obra. ' + e.message
@@ -3174,7 +3245,7 @@ async function read(w) {
 function turn(n) {
   const r = reader
   if (!r?.count) return
-  const pair = r.manga && log.prefs.spread
+  const pair = r.manga && reader.prefs.spread
   if (pair && n === 1 && r.position + 2 >= r.count) return
   r.position = Math.max(
     0,
@@ -3183,7 +3254,7 @@ function turn(n) {
   const i = r.position
   $('#position').textContent = (r.manga ? 'Página ' : 'Trecho ') + (i + 1) + ' / ' + r.count
   if (r.manga) {
-    const p = log.prefs,
+    const p = r.prefs,
       spread = $('#spread'),
       both = pair && i + 1 < r.count
     spread.style.width = p.zoom + '%'
@@ -3209,9 +3280,9 @@ function turn(n) {
       img.src = r.single ? r.w.path : 'page/' + (i + j) + '/' + r.w.path
     })
     r.first = r.pages.some((x) => x.number === 0) ? 0 : 1
-    r.text = r.pages.find((x) => x.number === i + r.first)?.body || ''
+    r.text = pageBody(r,i)
   } else r.text = r.lines[i] || ''
-  if (log.prefs.furigana && r.ruby?.[i]) $('#text').innerHTML = r.ruby[i]
+  if (reader.prefs.furigana && r.ruby?.[i]) $('#text').innerHTML = r.ruby[i]
   else $('#text').textContent = r.text
   $('#turn').innerHTML = btn('before', '← Anterior', 'sub') + btn('after', 'Próximo →', 'sub')
   $('[data-action=before]').disabled = !i
@@ -3226,10 +3297,10 @@ function mine(q, scanAt) {
 }
 function openOptions(i, deck) {
   selectedDeck = deck
-  const p = deck ? prefs(deck) : log.prefs
+  const p = deck ? prefs(deck) : (reader?.prefs||log.prefs)
   sheet(
     deck || sections[i][1],
-    options(i, p) +
+    (reader?'<small>Os ajustes de leitura serão lembrados para esta série e edição.</small>':'') + options(i, p) +
       '<div class="row">' +
       btn('reset-options', deck ? 'Herdar opções' : 'Restaurar padrão', 'link', i) +
       btn('save-options', icon('check') + 'Salvar', 'primary', i) +
@@ -3250,7 +3321,10 @@ function updateOptions(i, reset) {
           : el.value
   }
   if (selectedDeck) log.decks[selectedDeck] = reset ? {} : changes
-  else Object.assign(log.prefs, changes)
+  else if(reader&&[4,5,6].includes(i)){
+    if(!setLook(reader.w,changes,reset))return notify('Sem espaço para salvar o estilo.')
+    reader.prefs={...log.prefs,...seriesLook(reader.w)}
+  }else Object.assign(log.prefs, changes)
   if(i===2){
     if(selectedDeck){
       for(const key of ['retention','retry','maximum','cooldown','grades']){
@@ -3317,13 +3391,24 @@ function action(a, key, i) {
       applyPrefs()
       store(false)
       break
+    case 'recheck':closeDialog();Nagi.checkFolder();break
+    case 'forget-folder':Nagi.forgetFolder();closeDialog();notify('Acesso à pasta removido.');break
+    case 'compare-subs':compareImports([works[i]],()=>notify('Legenda atualizada.'));break
+    case 'prep-toggle':prepare.toggle(works[i]);prepare.observe(works);manageWork(i);break
+    case 'edit-page':{
+      const r=reader
+      editPage(r,{sheet,notify,refresh(index){
+        if(r===reader){r.text=pageBody(r,index);$('#text').textContent=r.text}
+      }})
+      break
+    }
     case 'add-work':
       return (
         sheet(
           'Adicionar obra',
           '<div class="list">' +
             tile('import', 'folder', 'Escolher arquivos', 'Vídeos, livros, mangás e áudio', 'library') +
-            tile('import','folder','Importar pasta de vídeos','Episódios e legendas da mesma pasta','libraryFolder') +
+            tile('import','folder','Importar pasta de vídeos','Episódios e legendas da mesma pasta','libraryFolder') + folderActions() +
             tile('file', 'download', 'Importar pacote .nagi', 'Coleção do Desktop') +
             '</div><label class="auto"><input id="catalogue" type="checkbox" '+(Nagi.catalogue?.()===false?'':'checked')+'>Identificar obras online</label><p class="hint">A consulta envia apenas o nome da série. Escolha uma capa e confirme para aplicar a ficha às partes compatíveis do lote.</p><p class="hint">Escolha uma pasta de vídeos ou selecione os episódios junto com suas legendas. O Nagi combina os nomes e prioriza as faixas em japonês.</p>',
         ) || true
@@ -3507,7 +3592,14 @@ function action(a, key, i) {
       break
     case 'try-clip': {
       const clip = getClip()
-      if (clip) speak([clip])
+      if (clip?.track>0){
+        const panel=$('#sample-media')
+        drive.native('clip',{...clip,preview:true}).then(src=>{
+          if(panel?.isConnected&&typeof src==='string'&&src.startsWith('data:audio/mp4;base64,')){
+            stopAudio();audio=new Audio(src);audio.play().catch(()=>notify('Não foi possível ouvir esta faixa.'))
+          }
+        }).catch(()=>notify('Não foi possível preparar esta faixa.'))
+      }else if (clip) speak([clip])
       break
     }
     case 'clear-crop':

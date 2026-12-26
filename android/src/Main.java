@@ -198,6 +198,17 @@ public final class Main extends Activity implements Pairing.Device {
         return "";
     }
     class Bridge{
+        @JavascriptInterface public void readBubbles(String jpeg,int ticket){PageText.run(Main.this,jpeg,ticket);}
+        @JavascriptInterface public long freeBytes(){return getFilesDir().getUsableSpace();}
+        @JavascriptInterface public boolean conserving(){
+            android.os.PowerManager power=(android.os.PowerManager)getSystemService(POWER_SERVICE);
+            return power!=null&&power.isPowerSaveMode();
+        }
+        @JavascriptInterface public boolean hasFolder(){return !getSharedPreferences("picker",0).getString("tree","").isEmpty();}
+        @JavascriptInterface public void checkFolder(){files.revisit();}
+        @JavascriptInterface public void forgetFolder(){files.forget();}
+        @JavascriptInterface public String pendingFiles(){return files.pending().toString();}
+        @JavascriptInterface public void acceptedFiles(){getSharedPreferences("picker",0).edit().remove("pending").commit();}
         @JavascriptInterface public void subtitleAnalysis(String src,int track,int ticket){
             subtitles.start(src,track,ticket);
         }
@@ -337,14 +348,15 @@ public final class Main extends Activity implements Pairing.Device {
         root.delete();
     }
     public void progress(long bytes,long total){runOnUiThread(()->web.evaluateJavascript("window.networkProgress("+bytes+","+total+")",null));}
+    public File partial(){return new File(getCacheDir(),"network.partial");}
     public synchronized void receive(InputStream in,long size)throws Exception{
         File stage=new File(getFilesDir(),"incoming");
         clear(stage);new File(stage,"media").mkdirs();
         if(size>stage.getUsableSpace())throw new IOException("Espaço insuficiente no aparelho.");
         // The central directory gives sizes for ZIP64 and for entries with data descriptors.
-        File archive=new File(getCacheDir(),"incoming.nagi");
+        File archive=in==null?partial():new File(getCacheDir(),"incoming.nagi");
         try{
-            try(FileOutputStream out=new FileOutputStream(archive)){
+            if(in!=null)try(FileOutputStream out=new FileOutputStream(archive)){
                 if(size>=0)Pairing.copy(in,out,size);
                 else{byte[] buf=new byte[131072];int n;while((n=in.read(buf))>=0)out.write(buf,0,n);}
             }
@@ -424,8 +436,8 @@ public final class Main extends Activity implements Pairing.Device {
         if(delta.getJSONArray("lanWorks").length()==0)throw new IOException("Selecione pelo menos uma obra para enviar.");
         File zip=new File(getCacheDir(),"changes.nagi");
         try(ZipOutputStream z=new ZipOutputStream(new FileOutputStream(zip))){
-            z.putNextEntry(new ZipEntry("nagi.json"));z.write(json.getBytes(StandardCharsets.UTF_8));z.closeEntry();
             WorkTransfer.send(current,delta,z,new HashSet<>());
+            z.putNextEntry(new ZipEntry("nagi.json"));z.write(json.getBytes(StandardCharsets.UTF_8));z.closeEntry();
         }
         return zip;
     }

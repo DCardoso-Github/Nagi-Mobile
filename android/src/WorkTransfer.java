@@ -95,7 +95,9 @@ final class WorkTransfer {
                 if(!path.matches(Main.MEDIA))throw new IOException("Formato de arquivo inválido.");
                 File file=new File(current,path);
                 if(!file.isFile())throw new IOException("O arquivo não está mais neste aparelho.");
-                zip.putNextEntry(new ZipEntry(path));
+                ZipEntry entry=new ZipEntry(path);
+                entry.setTime(file.lastModified());
+                zip.putNextEntry(entry);
                 try(FileInputStream input=new FileInputStream(file)){Pairing.copy(input,zip,file.length());}
                 zip.closeEntry();
             }

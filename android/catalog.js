@@ -26,7 +26,7 @@ export function groupImports(rows){
     const {title,suffix}=split(row)
     const season=suffix.match(/第\d+期/u)?.[0]||''
     const axis=suffix.slice(-1)
-    const key=JSON.stringify([row.kind,title,season,axis,suffix?'':row.id])
+    const key=JSON.stringify([row.kind,title,season,axis,row.edition||'',suffix?'':row.id])
     if(!groups.has(key))groups.set(key,[])
     groups.get(key).push(row)
   }
@@ -50,8 +50,8 @@ export function identifyGroups(groups,{sheet,commit}){
   sheet(label,
     (video?'<select id="catalog-provider" aria-label="Fonte de metadados"><option value="anilist">AniList · Anime</option><option value="tvmaze">TVmaze · Séries e IMDb</option><option value="tmdb" '+(configured?'':'disabled')+'>TMDB · '+(configured?'Filmes, séries e IMDb':'Conectar nos ajustes')+'</option></select>':'')+
     '<form class="filters" id="catalog-form"><input type="search" aria-label="Título no AniList" maxlength="120" required value="'+esc(split(first).title.slice(0,120))+'"><button type="submit" class="sub">Buscar</button></form>'+
-    '<small>'+esc(first.kind)+(rows.length>1?' · '+rows.length+' partes compatíveis':'')+'</small>'+
-    (rows.length>1?'<details class="catalog-group"><summary>Conferir arquivos do lote</summary>'+rows.map(w=>'<div>'+esc(w.title)+(w.subtitle?' · Com legenda':'')+'</div>').join('')+'</details>':'')+
+    '<small>'+esc([first.kind,first.edition].filter(Boolean).join(' · '))+(rows.length>1?' · '+rows.length+' partes compatíveis':'')+'</small>'+
+    (rows.length>1?'<details class="catalog-group"><summary>Conferir arquivos do lote</summary>'+rows.map(w=>'<div>'+esc([w.title,w.absolute?'Nº '+w.absolute:'',w.duration?Math.round(w.duration/60)+' min':'',w.audioLanguages?.join(' / ')].filter(Boolean).join(' · '))+(w.subtitle?' · Com legenda':'')+'</div>').join('')+'</details>':'')+
     '<div class="stack" id="catalog-items" aria-live="polite"></div>'+
     '<button id="catalog-confirm" class="primary" disabled>'+(rows.length>1?'Confirmar em '+rows.length+' partes':'Confirmar identificação')+'</button>'+
     '<button id="catalog-skip">Identificar depois</button>')

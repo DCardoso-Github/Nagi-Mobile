@@ -18,7 +18,31 @@ final class Pairing {
             size-=n;
         }
     }
+    static byte[] prefix(File file,long count)throws Exception{
+        MessageDigest hash=MessageDigest.getInstance("SHA-256");
+        byte[] bytes=new byte[131072];
+        try(FileInputStream input=new FileInputStream(file)){
+            while(count>0){
+                int n=input.read(bytes,0,(int)Math.min(count,bytes.length));
+                if(n<=0)throw new EOFException();
+                hash.update(bytes,0,n);
+                count-=n;
+            }
+        }
+        return hash.digest();
+    }
+    static long restart(File file, long size, DataInputStream in, DataOutputStream out)throws Exception{
+        long n=Math.min(size,file.length());
+        out.writeLong(n);out.flush();
+        if(n>0){
+            byte[] digest=new byte[32];in.readFully(digest);
+            if(!MessageDigest.isEqual(prefix(file,n),digest))n=0;
+            out.writeByte(n==0?0:1);out.flush();
+        }
+        return n;
+    }
     interface Device {
+        default File partial(){return null;}
         default void progress(long bytes,long total){}
         void receive(InputStream in,long len) throws Exception;
         File send() throws Exception;
@@ -48,13 +72,35 @@ final class Pairing {
         try(SSLSocket s=(SSLSocket)context.getSocketFactory().createSocket()){
             s.connect(new InetSocketAddress(host,Integer.parseInt(parts[1])),10000);
             s.setSoTimeout(900000);
+            boolean resume=android.os.Build.VERSION.SDK_INT>=29 && device.partial()!=null;
+            if(resume){
+                SSLParameters params=s.getSSLParameters();
+                params.setApplicationProtocols(new String[]{"nagi-works/2"});
+                s.setSSLParameters(params);
+            }
             s.startHandshake();
+            resume=resume && "nagi-works/2".equals(s.getApplicationProtocol());
             DataOutputStream out=new DataOutputStream(new BufferedOutputStream(s.getOutputStream(),131072));
             DataInputStream in=new DataInputStream(new BufferedInputStream(s.getInputStream(),131072));
             out.writeBytes(parts[3]);out.flush();
             long length=in.readLong();
             if(length>0){
-                device.receive(new FilterInputStream(in){
+                if(resume){
+                    if(length>(64L<<30))throw new IOException("Pacote muito grande.");
+                    File part=device.partial();
+                    long received=restart(part,length,in,out);
+                    if(length-received>part.getParentFile().getUsableSpace())throw new IOException("São necessários mais "+((length-received+1048575)/1048576)+" MB para receber o pacote.");
+                    device.progress(received,length);
+                    try(FileOutputStream f=new FileOutputStream(part,received>0)){
+                        f.getChannel().truncate(received);
+                        while(received<length){
+                            long n=Math.min(4<<20,length-received);
+                            copy(in,f,n);received+=n;device.progress(received,length);
+                        }
+                        f.getFD().sync();
+                    }
+                    device.receive(null,length);
+                }else device.receive(new FilterInputStream(in){
                     long bytes,stamp;
                     public int read(byte[] b,int off,int n)throws IOException{
                         int read=super.read(b,off,n);
@@ -68,6 +114,15 @@ final class Pairing {
                 File zip=device.send();
                 try(FileInputStream f=new FileInputStream(zip)){
                     out.writeLong(zip.length());long size=zip.length(),sent=0;
+                    if(resume){
+                        out.flush();long offset=in.readLong();
+                        if(offset<0||offset>size)throw new IOException("Posição inválida.");
+                        if(offset>0){
+                            out.write(prefix(zip,offset));out.flush();
+                            if(in.readUnsignedByte()==1){sent=offset;f.getChannel().position(sent);}
+                        }
+                        device.progress(sent,size);
+                    }
                     while(sent<size){
                         long n=Math.min(4<<20,size-sent);
                         copy(f,out,n);sent+=n;device.progress(sent,size);

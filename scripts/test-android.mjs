@@ -69,6 +69,10 @@ try {
         wav.writeUInt16LE(16,34); wav.write('data',36); wav.writeUInt32LE(32000,40)
         return r.fulfill({contentType:'audio/wav',body:wav})
       }
+      if(key==='media/first.srt'||key==='media/second.srt'){
+        const body=[0,1,2].map(n=>(n+1)+'\n00:00:0'+(2+n*2)+',000 --> 00:00:0'+(3+n*2)+',000\n日本語'+n).join('\n\n')
+        return r.fulfill({contentType:'text/plain',body})
+      }
       if(key==='catalog-search')return r.fulfill({json:[
         {title:'星空',key:'anilist:1',year:2025,cover:'https://s4.anilist.co/cover.jpg',provider:'AniList',kind:'Anime'},
         {title:'星空の夜',key:'anilist:2',mal:42,year:2026,provider:'AniList',kind:'Anime'}
@@ -608,6 +612,16 @@ try {
     await expect(p.locator('.page.second')).toBeVisible()
     await click('after')
     await expect(p.locator('#position')).toHaveText('Página 3 / 4')
+    await p.locator('.page.selected').evaluate(img=>img.decode())
+    await p.evaluate(()=>{window.Nagi.readBubbles=(jpeg,id)=>window.bubblesDone(id,[{box:[.2,.1,.8,.9],text:'本文'}])})
+    await click('edit-page')
+    await p.locator('[data-read]').tap()
+    await p.locator('[data-body="0"]').fill('修正')
+    await p.locator('[data-keep="0"]').tap()
+    await p.locator('[data-read]').tap()
+    await expect(p.locator('[data-body="0"]')).toHaveValue('修正')
+    await click('close','#popup')
+    await expect(p.locator('#text')).toHaveText('修正')
     await expect(p.locator('[data-action=after]')).toBeDisabled()
     await click('mine')
     await expect(p.locator('#crop')).toBeVisible()
@@ -654,9 +668,13 @@ try {
         queueMicrotask(()=>window.driveResult(id,JSON.stringify({value})))
       }
       window.filesDone('library',JSON.stringify([1,2].map(n=>({
+        alternatives:n===1?[{path:'media/first.srt',name:'first.srt'},{path:'media/second.srt',name:'second.srt'}]:undefined,
         id:'movie-'+n,title:'Hoshizora 第'+n+'話',path:'media/test'+n+'.mp4',kind:'Vídeo',changed:Date.now()
       }))), '')
     })
+    await expect(p.locator('#previews button')).toHaveCount(2)
+    await expect(p.locator('#previews button').first().locator('small')).toHaveCount(3)
+    await p.locator('#previews button').first().tap()
     await expect(p.locator('#catalog-provider option')).toHaveCount(3)
     const confirm=p.locator('#catalog-confirm')
     await expect(confirm).toBeDisabled()
@@ -684,6 +702,21 @@ try {
       player.dispatchEvent(new Event('timeupdate'))
     },sec)
     const skip=p.locator('.episode-skip')
+    await p.locator('#player').evaluate(v=>{
+      Object.defineProperty(v,'readyState',{value:3,configurable:true})
+      Object.defineProperty(v,'duration',{value:1440,configurable:true})
+    })
+    await setTime(4.4)
+    await p.locator('[data-save]').tap()
+    await p.locator('[data-lines]').tap()
+    await expect(p.locator('#popup [data-t="0"]')).toHaveValue('日本語1')
+    await p.locator('[data-seek="0"]').tap()
+    assert.equal(await p.locator('#player').evaluate(v=>v.currentTime),4)
+    await p.locator('[data-lines]').tap()
+    await p.locator('[data-create="0"]').tap()
+    await expect(p.locator('#sentence')).toHaveValue('日本語1')
+    await expect(p.locator('#clip-start')).toHaveValue('4.00')
+    await click('close','#popup')
     await setTime(2)
     await expect(skip).toBeHidden()
     await setTime(3)
@@ -702,6 +735,9 @@ try {
     await skip.tap()
     assert.equal(await p.locator('#player').evaluate(v=>v.currentTime),1390)
     await expect(skip).toBeHidden()
+    await p.locator('[data-next]').tap()
+    await p.locator('#next-part').tap()
+    await expect(p.locator('#app h2').first()).toContainText('第2話')
     await p.reload()
     await click('library','#nav')
     await expect(p.locator('#app')).toContainText('星空の夜')
