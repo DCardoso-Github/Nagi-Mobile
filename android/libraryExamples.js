@@ -42,7 +42,7 @@ export function examplePicker({panel,entry,works,db,cards,log,consumption,reader
   function show() {
     const rows = only ? results.filter(r=>r.plusOne) : results
     filter.setAttribute('aria-pressed',String(only))
-    output.innerHTML = '<small>'+rows.length+' exemplo(s)'+(capped?' · Primeiros 400 trechos':'')+
+    output.innerHTML = '<small>'+rows.length+' exemplo(s)'+(capped?' · Amostra de 400 trechos da coleção':'')+
       (skipped?' · '+skipped+' obra(s) indisponíveis':'')+'</small>'
     if (!rows.length) {
       output.insertAdjacentHTML('beforeend','<p>'+(only?'Nenhum exemplo i+1. Desative o filtro para ver os demais.':
@@ -74,7 +74,7 @@ export function examplePicker({panel,entry,works,db,cards,log,consumption,reader
     filter.disabled = true
     output.textContent = 'Procurando no aparelho…'
     const matches = []
-    let missing = 0
+    let missing = 0, found = 0
     for (const w of works) {
       const current = reader?.w.id===w.id ? reader : null
       const progress = current?.position ?? w.position ?? 0
@@ -87,6 +87,10 @@ export function examplePicker({panel,entry,works,db,cards,log,consumption,reader
         if (!panel.isConnected || id!==serial) return
         const rows = source.cues || source.lines || source.pages || []
         for (let i=0;i<rows.length;i++) {
+          if (i && i%300===0) {
+            await new Promise(resolve=>setTimeout(resolve,0))
+            if (!panel.isConnected || id!==serial) return
+          }
           const item = rows[i], body = typeof item==='string'?item:item.body
           const line = source.pages ? item.number-source.first : i
           const position = source.cues ? item.position : line
@@ -94,20 +98,24 @@ export function examplePicker({panel,entry,works,db,cards,log,consumption,reader
           if (position<0 || !Number.isFinite(position) || (!all && !complete && visibleAt>progress)) continue
           if (!body || body.length>2000 || (!body.includes(stem) && !body.includes(entry.term) &&
             !(aliasStem && body.includes(aliasStem)))) continue
-          const hit = occurrence(body,entry.term)
+          const hit = occurrence(body,entry.term,entry.kind)
           if (!hit && !occurrence(body,alias)) continue
           if (skip?.(w,body,position)) continue
           const timing = source.cues ? {s:position,e:item.end||rows[i+1]?.position} : source.times?.[i]
-          matches.push({w,line,position,body,hit,timed:!!source.cues,timing})
-          if (matches.length>400) break
+          // Deterministic reservoir over eligible occurrences. Do not keep
+          // every unpacked book in memory or stop after the first book.
+          found++
+          let mix=Math.imul(found ^ (found>>>16),0x45d9f3b)
+          mix=Math.imul(mix ^ (mix>>>16),0x45d9f3b)
+          const slot=found<=400?found-1:Math.floor(((mix ^ (mix>>>16))>>>0)/4294967296*found)
+          if(slot<400)matches[slot]={w,line,position,body,hit,timed:!!source.cues,timing}
         }
-        if (matches.length>400) break
       } catch { missing++ }
       await new Promise(resolve=>setTimeout(resolve,0))
     }
     if (!panel.isConnected || id!==serial) return
     skipped = missing
-    capped = matches.length>400
+    capped = found>400
     results = rankSentences(matches.slice(0,400),entry,known,alias)
     limit = 10
     filter.disabled = false
@@ -151,7 +159,7 @@ export async function suggestForReader({panel,reader,cards,log,highlight,choose}
         if (!entry || !p.reading || entry.reading!==p.reading) return
         if (!hits.has(p.term)) hits.set(p.term,{...entry,state:'Sem cartão',places:[]})
         const places=hits.get(p.term).places
-        if (places.length<400) places.push({line:i,at:p.at,surface:p.surface})
+        places.push({line:i,at:p.at,surface:p.surface})
       })
     }
     const picks=suggestions(hits.values(),sentences,Infinity,log.prefs.level,known)
@@ -161,7 +169,7 @@ export async function suggestForReader({panel,reader,cards,log,highlight,choose}
       button.className='example-choice'
       button.innerHTML='<b lang="ja">'+esc(hit.term+'　'+hit.reading)+'</b><span lang="ja">'+
         highlight(best.body,best.surface,best.at)+'</span><small>'+esc(hit.level)+(onTarget?' · Sua meta':'')+
-        ' · '+count+(count===1?' trecho':' trechos')+(best.plusOne?' · i+1':'')+'</small>'
+        ' · '+count+(count===1?' trecho':' trechos')+(best.plusOne?' · i+1':'')+' · '+esc(best.reason)+'</small>'
       button.onclick=()=>{
         const i=best.line, position=positionAt(i), line=reader.pages?position:i
         const timing=reader.cues ? {s:position,e:rows[i].end||rows[i+1]?.position} : reader.times?.[line]

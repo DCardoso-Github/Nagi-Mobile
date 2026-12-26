@@ -1912,3 +1912,6 @@ body[data-page='reading'] main .row {
 #passages .transcript-row.current time {color:inherit}
 .catalog-group { max-height:125px; overflow:auto; font-size:13px; padding:9px 12px; border-radius:12px; background:var(--tint); line-height:1.7 }
 .catalog-group summary {font-weight:650;color:var(--purple)}
+.speech-diff{display:grid;gap:.3rem;overflow-wrap:anywhere;border-inline-start:3px solid #d69434;background:rgba(220,155,49,.11);padding:.65rem .9rem;border-radius:.4rem}
+.speech-diff span{font-size:1.05em;line-height:1.6}
+.speech-diff small{opacity:.84}

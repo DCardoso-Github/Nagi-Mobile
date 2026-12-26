@@ -28,7 +28,10 @@ test('counts occurrences and distinct terms separately and accounts for subtitle
   assert.deepEqual(slow.missing,[['海',2]])
   assert.equal(fast.density,300)
   assert.equal(slow.analyzed,5)
-  const {now,next}=recommend([{id:1,profile:fast},{id:2,profile:slow},{id:3,profile:null}])
+  assert.deepEqual(recommend([{profile:slow},{profile:fast}]),{})
+  const enough=Array(10).fill(['猫','海','空']).flat()
+  const full=span=>profile(enough,{...sample,span},index)
+  const {now,next}=recommend([{id:1,profile:full(20)},{id:2,profile:full(60)},{id:3,profile:null}])
   assert.equal(now.id,2)
   assert.equal(next.id,1)
   assert.equal(recommend([{profile:slow},{profile:slow}]).next,undefined)
@@ -131,7 +134,7 @@ const peer = (body,clock) => ({ cards:{c:version(body,clock)} })
 
 test('An empty installation has no cards, examples or titles added for it', () => {
   const result = combine(blank(),blank(),[])
-  assert.deepEqual(result, {cards:[], examples:[], suspended:new Set()})
+  assert.deepEqual(result, {cards:[], examples:[], reviews:[], suspended:new Set()})
   assert.deepEqual(changes(blank(),[]), {works:[], cards:[], examples:[], reviews:[]})
 })
 test('Publish only referenced titles and card data, without file paths or media', () => {
@@ -159,6 +162,30 @@ test('Newer desktop revisions win in either order without dropping local recordi
   }
   assert.equal(db.cards[0].definition,one.definition)
 })
+test('Windows e Android preservam o vencimento, os anexos e os dois votos simultâneos',()=>{
+  const db=blank(), log=blank()
+  db.cards.push({...one,labels:'idiomas',word_audio:'media/本.mp3',last_review:1,reps:1,due:400})
+  db.reviews.push({id:'old',stamp:1,card:'c',grade:2,due:400})
+  const stamp=Date.parse('2026-01-20T23:59:59.123-03:00')
+  const android={id:'b',card:'c',grade:1,stamp,policy:'android-fsrs6-v1',due:stamp+900000,
+    stability:.5,difficulty:5.3,interval:0,fast:0}
+  const windows={id:'a',card:'c',grade:4,stamp,policy:'windows-fsrs7-v1',due:stamp+86400000,
+    stability:5,difficulty:2,fast:3}
+  log.reviews=[android]
+  const outgoing=changes(log,[])
+  assert.equal(outgoing.reviews[0].policy,android.policy)
+  const remote={reviews:[windows,...db.reviews]}
+  for(const peers of [[remote,outgoing,remote],[outgoing,remote,outgoing]]){
+    const {cards:[c],reviews}=combine(db,log,peers)
+    assert.equal(c.reps,3)
+    assert.equal(reviews.length,3)
+    assert.equal(c.due,android.due)
+    assert.equal(c.policy,android.policy)
+    assert.equal(c.word_audio,'media/本.mp3')
+    assert.equal(c.labels,'idiomas')
+  }
+  assert.equal(combine(db,blank(),[remote,remote,remote]).cards[0].due,windows.due)
+})
 test('Only later votes change the due date, malformed and unreferenced rows are ignored', () => {
   const db = blank()
   db.cards.push({...one,due:150,last_review:100})
@@ -181,4 +208,67 @@ test('removes speaker labels, retains inner furigana and the selected offset',()
   assert.equal(clean.includes('砂藤'),false)
   assert.equal(correctCaption(src,'動く',src.lastIndexOf('動く')).offset16,clean.lastIndexOf('動く'))
   assert.equal(cleanSubtitle('昨日は東京（とうきょう）へ行った。'),'昨日は東京（とうきょう）へ行った。')
+})
+
+import {occurrence} from '../android/sentenceIndex.js'
+import {profileAsync} from '../android/immersion.js'
+test('the full local vocabulary sample is position independent and recalculates mastery',async()=>{
+  const k=knowledge([{term:'猫',known:true},{term:'犬',known:false}])
+  const stats={characters:36000,readable:600,total:600}
+  for(const line of ['猫。'.repeat(15)+'犬。'.repeat(15),'犬。'.repeat(15)+'猫。'.repeat(15)]){
+    const lines=Array(600).fill(line)
+    const p=profile(lines,stats,k)
+    assert.equal(p.rate,.5)
+    assert.equal(p.fraction,1)
+    assert.equal(p.analyzed,36000)
+    assert.equal(profile(lines,stats,knowledge([{term:'猫',known:true},{term:'犬',known:true}])).rate,1)
+    assert.equal(await profileAsync(lines,stats,k,()=>false),null)
+  }
+  const large=profile(['猫。'.repeat(36000)+'犬。'.repeat(36000)],{...stats,characters:144000},k)
+  assert.equal(large.rate,.5)
+  assert.equal(large.fraction,.5)
+  assert.equal(large.analyzed,72000)
+  assert.equal(profile(['😸海'],{characters:2},k).analyzed,2)
+})
+
+test('shared lexemes keep original offsets and compound boundaries with or without ICU',()=>{
+  const native=Intl.Segmenter
+  try {
+    for(const seg of [native,undefined]){
+      Intl.Segmenter=seg
+      const words=['私','明日','帰る','読む','食べる','先生','生','将来','夢'].map(term=>({term,known:true}))
+      const k=knowledge(words)
+      const out=[]
+      k.scan('🌊私は明日帰ります。読めなかった。食べさせられた。先生。将来の夢。',x=>out.push(x))
+      assert.deepEqual(out.map(x=>x.lemma),['私','明日','帰る','読む','食べる','先生','将来','夢'])
+      assert.deepEqual([out[0].at,out[0].end],[2,3])
+      assert.equal(occurrence('先生','生'),undefined)
+      assert.deepEqual(occurrence('先生','生','kanji'),{surface:'生',at:1})
+      assert.equal(occurrence('将来の夢','将来').at,0)
+      assert.equal(occurrence('読めなかった','読む').surface,'読めなかった')
+      assert.equal(occurrence('食べさせられた','食べる').surface,'食べさせられた')
+    }
+  } finally {Intl.Segmenter=native}
+})
+
+test('speech recovery flags meaning changes without discarding manual choices',()=>{
+  const match=(sentence,body)=>originalMatches([{body,s:4,e:7}],{sentence,pos:4},true)[0]
+  assert.match(match('明日の朝は駅の前で待ってください','明日の朝は駅の前で待たないでください').warning,/negação/)
+  assert.match(match('待ってください','待たないでください').warning,/negação/)
+  assert.match(match('今日の支払いは1.5万円になります','今日の支払いは15万円になります').warning,/número/)
+  assert.match(match('明日の朝は田中さんと駅の前で待ってください','明日の朝は山田さんと駅の前で待ってください').warning,/nome/)
+  assert.equal(match('海が見えた。','海が見えた！').type,'equivalent')
+  assert.equal(match('海が見えた。','海が見えた。').type,'exact')
+})
+test('study picks use distributed visible occurrences and exclude spoilers',()=>{
+  const k=knowledge([{term:'猫',known:true},{term:'犬'}])
+  const rows=[...Array(16).fill('犬と空'),'猫と空',...Array(900).fill('犬と空'),'猫と空']
+  const hit={term:'空',reading:'そら',level:'N5',kind:'term',state:'Sem cartão',
+    places:rows.map((_,line)=>({line,at:2,surface:'空'}))}
+  const pick=n=>suggestions([hit],rows,n,'N5',k)[0]
+  assert.equal(pick(16).best.line,16)
+  assert.equal(pick(15).best.plusOne,false)
+  assert.equal(pick(15).places.length,16)
+  assert.equal(pick(rows.length-1).best.line,rows.length-1)
+  assert.ok(pick(16).best.reason)
 })

@@ -10,7 +10,7 @@ android {
         minSdk 26
         targetSdk 35
         versionName new groovy.json.JsonSlurper().parse(file('package.json')).version
-        versionCode 261
+        versionCode 262
     }
     sourceSets {
         main {

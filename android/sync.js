@@ -42,12 +42,12 @@ export function changes(log, works) {
       focus: null,
       start: null,
     })),
-    reviews: log.reviews.map(({ id, card, stamp, grade, duration, interval,due,stability,difficulty,fast,newCard }) => ({
+    reviews: log.reviews.map(({ id, card, stamp, grade, duration, interval,due,stability,difficulty,fast,newCard,policy }) => ({
       id,
       card,
       stamp,
       grade,
-      duration,interval,due,stability,difficulty,fast,newCard,
+      duration,interval,due,stability,difficulty,fast,newCard,policy,
       example: examples.get(id) || null,
     })),
   }
@@ -74,8 +74,6 @@ export function combine(db, log, peers) {
   const suspended = new Set(
     (db.settings || []).filter((s) => s.key.startsWith('suspended:')).map((s) => s.key.slice(10)),
   )
-  const last = new Map(),
-    votes = new Map()
   for (const { body } of versions(peers, 'cards')) {
     const { id, term, reading, definition, deck, source, kind } = body
     if (
@@ -103,38 +101,54 @@ export function combine(db, log, peers) {
       continue
     examples.set(id, { ...examples.get(id), id, card, sentence, target, offset16, work, pos })
   }
-  function vote(r, local) {
-    if (
-      !cards.has(r?.card) ||
-      !Number.isSafeInteger(r.stamp) ||
-      r.stamp > Date.now() + 86400000 ||
-      ![1, 2, 3, 4].includes(r.grade)
-    )
-      return
-    if (r.stamp > (cards.get(r.card).last_review || 0)) {
-      if (!votes.has(r.card)) votes.set(r.card, new Set())
-      votes.get(r.card).add(r.id)
+  // Merge answers by immutable event id, not device order. Use the exact
+  // timestamp and then the id as in SQLite ORDER BY stamp,id on Windows.
+  const events=new Map(), baseIds=new Set(), baseLast=new Map(), added=new Map()
+  const now=Date.now()
+  const later=(a,b)=>!b || a.stamp>b.stamp || (a.stamp===b.stamp && a.id>b.id)
+  function vote(r,base=false) {
+    if (!cards.has(r?.card) || !Number.isSafeInteger(r.stamp) || r.stamp<0 ||
+        r.stamp>now+86400000 || ![1,2,3,4].includes(r.grade)) return
+    const id=r.id || ('legacy:'+r.card+':'+r.stamp+':'+r.grade)
+    const validDue=Number.isSafeInteger(r.due) && r.due>r.stamp && r.due-r.stamp<=36500*86400000
+    const due=validDue ? r.due : r.stamp+[0,60000,86400000,172800000,345600000][r.grade]
+    const value={...r,id,due}
+    if(base) {
+      baseIds.add(id)
+      if(later(value,baseLast.get(r.card)))baseLast.set(r.card,value)
     }
-    const prev = last.get(r.card)
-    if (prev && prev.stamp > r.stamp) return
-    // The full desktop scheduler will replay the original events on the next transfer.
-    const due = Number.isSafeInteger(r.due)&&r.due>=r.stamp ? r.due : r.stamp + [0, 60000, 86400000, 172800000, 345600000][r.grade]
-    last.set(r.card, { stamp: r.stamp, due, fast:r.fast, stability: r.stability, difficulty: r.difficulty })
+    const prior=events.get(id)
+    if(prior && (prior.card!==r.card || prior.stamp!==r.stamp || prior.grade!==r.grade))return
+    const versioned=validDue && ['windows-fsrs7-v1','android-fsrs6-v1'].includes(r.policy)
+    if(!prior || (versioned && (!prior.policy || prior.policy==='legacy-v1')) ||
+        (!prior.stability && validDue && r.stability>0))
+      events.set(id,{...value,example:value.example||prior?.example})
+    else if(!prior.example && value.example)prior.example=value.example
   }
-  for (const doc of peers) for (const r of doc.reviews || []) vote(r, false)
-  for (const r of log.reviews) vote(r, true)
+  const policies=new Map((db.review_policies||[]).map(p=>[p.review,p.policy]))
+  for (const r of db.reviews||[]) vote({...r,policy:policies.get(r.id)||r.policy},true)
+  for (const r of log.reviews) vote(r)
+  for (const doc of peers) for (const r of doc.reviews || []) vote(r)
+  const last=new Map()
+  for(const r of events.values()){
+    const card=cards.get(r.card)
+    if(!baseIds.has(r.id) && (baseLast.has(r.card) || r.stamp>(card.last_review||0)))
+      added.set(r.card,(added.get(r.card)||0)+1)
+    if(later(r,last.get(r.card)))last.set(r.card,r)
+  }
   for (const [id, r] of last) {
     const card = cards.get(id)
-    if (r.stamp > (card.last_review || 0)) {
-      card.due = r.due
-      card.reps = (card.reps || 0) + votes.get(id).size
-      card.last_review = r.stamp
-      if (r.stability > 0 && r.difficulty > 0) {
-        if(Number.isFinite(r.fast))card.fast=r.fast
-        card.stability = r.stability
-        card.difficulty = r.difficulty
-      }
+    card.reps=(card.reps||0)+(added.get(id)||0)
+    if(r.stamp<(card.last_review||0) || (r.stamp===card.last_review && !baseLast.has(id))) continue
+    card.due=r.due
+    card.last_review=r.stamp
+    card.policy=r.policy||'legacy-v1'
+    if (Number.isFinite(r.stability) && r.stability>0 && r.stability<=1e7 &&
+        Number.isFinite(r.difficulty) && r.difficulty>=1 && r.difficulty<=10.01) {
+      card.fast=Number.isFinite(r.fast)?r.fast:0
+      card.stability=r.stability
+      card.difficulty=r.difficulty
     }
   }
-  return { cards: [...cards.values()], examples: [...examples.values()], suspended }
+  return {cards:[...cards.values()],examples:[...examples.values()],suspended,reviews:[...events.values()]}
 }

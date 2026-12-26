@@ -16,7 +16,9 @@ function transferred(db){
     ...c,labels:tags.get(c.id)?.labels, rich:formats.get(c.id)?.definition,richMemo:formats.get(c.id)?.memo,
     related:extras.get(c.id)?.related,memo:extras.get(c.id)?.memo,suspended:Number(suspended.has(c.id))
   }))
-  const result=changes({cards,examples:db.examples||[],reviews:db.reviews||[],review_examples:db.review_examples||[]},db.works)
+  const policies=new Map((db.review_policies||[]).map(p=>[p.review,p.policy]))
+  const reviews=(db.reviews||[]).map(r=>({...r,policy:policies.get(r.id)||r.policy}))
+  const result=changes({cards,examples:db.examples||[],reviews,review_examples:db.review_examples||[]},db.works)
   for(const e of result.examples){
     const ctx=contexts.get(e.id)
     if(ctx)for(const key of ['translation','prompt','focus','start'])e[key]=ctx[key]??null

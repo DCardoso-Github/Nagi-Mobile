@@ -180,7 +180,9 @@ export function groups(cards, disabled, log, reviews, now = Date.now()) {
 export function schedule(c, prev, p, grade, now) {
   const fs = fsrs({ request_retention: p.retention / 100, enable_fuzz: false, maximum_interval: p.maximum, enable_short_term: false })
   let state = createEmptyCard(new Date(now))
-  if (prev && Date.parse(prev.last_review) >= (c.last_review || 0)) state = prev
+  if (prev && (+new Date(prev.last_review) > (c.last_review || 0) ||
+      (+new Date(prev.last_review)===c.last_review && +new Date(prev.due)===c.due &&
+        prev.stability===c.stability && prev.difficulty===c.difficulty))) state = prev
   else if (c.last_review && c.stability > 0 && c.difficulty > 0) {
     Object.assign(state, {
       last_review: new Date(c.last_review),

@@ -37,7 +37,7 @@ import { unzipSync, strFromU8 } from 'fflate'
 const $ = (q) => document.querySelector(q)
 import { grades, gradeName, evidence, studyReference, queryForm, levelLabel } from './reference.js'
 import { examplePicker, suggestForReader, wordKnowledge } from './libraryExamples.js'
-import { originalMatches, profile, percent, paceLabel, scopeLabel, recommend } from './immersion.js'
+import { originalMatches, profileAsync, lengthOf, percent, paceLabel, scopeLabel, recommend } from './immersion.js'
 import { listeningQueue } from './studyQueue.js'
 import { reinforcement, alreadyAttached, pauseLength, canDictate, checkDictation } from './practice.js'
 import { grammarExamples } from './grammar.js'
@@ -107,7 +107,7 @@ const sheet = (heading, body) => {
 }
 const addWork = () => btn('add-work', icon('add') + 'Adicionar obra', 'primary')
 const create = () => btn('create', icon('add') + 'Criar cartão', 'primary')
-const unique = (rows) => [...new Map(rows.map((r) => [r.id, r])).values()]
+
 function applyPrefs() {
   const p = log.prefs,
     root = document.documentElement
@@ -206,7 +206,7 @@ function init() {
     else disabled.delete(id)
   const byReview = new Map([...db.review_examples,...cloud.flatMap(x=>x.review_examples||[]),
     ...log.review_examples].map(x=>[x.review,x.example]))
-  reviews = unique([...db.reviews, ...cloud.flatMap((x) => x.reviews || []), ...log.reviews])
+  reviews = merged.reviews
     .map(r=>r.example || !byReview.has(r.id) ? r : {...r,example:byReview.get(r.id)})
   const history=activity(db,{...log,trash:{}},cloud)
   consumption = history.sessions
@@ -707,6 +707,7 @@ function grade(grade) {
     stability: result.stability,
     difficulty: result.difficulty,
     fast: 0,
+    policy: 'android-fsrs6-v1',
     newCard: !c.reps,
   })
   if (ex) log.review_examples.push({ review: id, example: ex.id })
@@ -998,7 +999,7 @@ function home() {
 function localPassages(w) {
   return (db.passages||[]).filter(r=>r.work===w.id).sort((a,b)=>a.line-b.line)
 }
-async function studyProfile(w,index){
+async function studyProfile(w,index,active){
   const path=asset(w.path)
   if(!path)return null
   const comic=w.kind==='Mangá', src={w}
@@ -1015,11 +1016,16 @@ async function studyProfile(w,index){
   }
   const text=lines.filter(s=>s?.trim())
   if(!text.length)return null
-  const characters=text.reduce((n,s)=>n+Array.from(s).length,0)
-  const sample=text.length<=600?text:text.filter((_,i)=>
-    Math.floor(i*600/text.length)!==Math.floor((i+1)*600/text.length))
-  return profile(sample,{timed:!!src.cues,comic,span,characters,readable:text.length,
-    total:Math.max(total||0,lines.length)},index)
+  let characters=0
+  for(let i=0;i<text.length;i++) {
+    if(i%1000===0) {
+      await new Promise(resolve=>setTimeout(resolve,0))
+      if(!active())return null
+    }
+    characters+=lengthOf(text[i])
+  }
+  return profileAsync(text,{timed:!!src.cues,comic,span,characters,readable:text.length,
+    total:Math.max(total||0,lines.length)},index,active)
 }
 async function workCoverage(i){
   const w=works[i]
@@ -1027,7 +1033,7 @@ async function workCoverage(i){
     '</strong><div class="stack" role="status">Analisando o vocabulário…</div></div>')
   const panel=$('#work-profile [role=status]')
   try{
-    const p=await studyProfile(w,wordKnowledge(cards,log.mastery))
+    const p=await studyProfile(w,wordKnowledge(cards,log.mastery),()=>panel.isConnected)
     if(!panel.isConnected)return
     if(!p){
       panel.textContent='Sem texto japonês disponível. Confira o arquivo, as legendas ou o OCR desta obra.'
@@ -1112,7 +1118,10 @@ function library() {
         routes.textContent='Analisando o vocabulário local · '+(j+1)+' de '+list.length
         await new Promise(resolve=>setTimeout(resolve,0))
         if(ticket!==serial || !routes.isConnected)return
-        try{table.set(w.id,await studyProfile(w,index))}catch{table.set(w.id,null)}
+        try{
+          const p=await studyProfile(w,index,()=>ticket===serial && routes.isConnected)
+          if(ticket===serial)table.set(w.id,p)
+        }catch{if(ticket===serial)table.set(w.id,null)}
         if(ticket!==serial || !routes.isConnected)return
       }
       const effort=w=>table.get(w.id)?.effort??Infinity
@@ -1607,8 +1616,12 @@ function recoverAudio(list){
         '<div><small>Cartão</small><p lang="ja">'+esc(ex.sentence)+'</p></div>'
       for(const hit of hits){
         const group=document.createElement('section')
-        group.innerHTML='<small>'+(hit.exact?'Texto correspondente':'Texto semelhante · confira')+' · '+
-          fmt(hit.start)+' – '+fmt(hit.end)+'</small><p lang="ja">'+esc(hit.body)+'</p>'+
+        const start=Math.max(0,hit.start-.12), end=hit.end+.16
+        group.innerHTML='<small>'+esc(hit.label)+' · Faixa 1 · '+
+          fmt(start)+' – '+fmt(end)+'</small><p lang="ja">'+esc(hit.body)+'</p>'+
+          (hit.type==='different'?'<div class="speech-diff" role="note"><strong>'+esc(hit.warning||'Confira a diferença')+
+          '</strong><span lang="ja">'+esc(hit.diff[0]||'∅')+' → '+esc(hit.diff[1]||'∅')+
+          '</span><small>Ouça a fala e confirme se o sentido foi preservado.</small></div>':'')+
           (hit.before||hit.after?'<details><summary>Ver contexto</summary><p lang="ja">'+
             esc(hit.before)+' <b>'+esc(hit.body)+'</b> '+esc(hit.after)+'</p></details>':'')+
           '<div class="recover-actions"><button class="sub">'+icon('sound')+'Ouvir trecho</button>'+
@@ -1617,7 +1630,7 @@ function recoverAudio(list){
         const [play,apply]=group.querySelectorAll('button'), error=group.querySelector('[role=alert]')
         async function process(confirm){
           if(busy || (confirm && preview!==apply))return
-          const data={src,start:Math.max(0,hit.start-.12),end:hit.end+.16,enhance:enhance.checked,
+          const data={src,start,end,enhance:enhance.checked,
             title:c.term+'_'+c.reading+'_Frase_'+w.title,preview:!confirm}
           const valid=()=>{
             const current=examples.find(e=>e.id===ex.id)
@@ -1625,6 +1638,8 @@ function recoverAudio(list){
             if(!current || current.card!==c.id || log.trash[c.id] || current.work!==w.id ||
               current.sentence!==ex.sentence || hasRecording(current) || !origin ||
               origin.path!==w.path || origin.subtitle!==w.subtitle || drive.running() ||
+              origin.fileRevision!==w.fileRevision || origin.processingRevision!==w.processingRevision ||
+              (w.kind!=='Novel' && (log.prefs.delay||0)!==hit.delay) ||
               (w.kind==='Novel' && narrationPath(origin)!==src))throw Error('Confira a obra e o cartão após a sincronização.')
             return current
           }
@@ -1696,7 +1711,7 @@ function recoverAudio(list){
         for(const [i,ex] of rows.entries()){
           if(!panel.isConnected)return
           const hits=originalMatches(cues,ex,timed)
-          if(hits.length)found.push({ex,w,src,hits})
+          if(hits.length)found.push({ex:{...ex},w:{...w},src,hits:hits.map(hit=>({...hit,delay:shift}))})
           if(i%8===0)await new Promise(resolve=>setTimeout(resolve,0))
         }
       }catch{skipped+=rows.length}

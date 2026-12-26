@@ -55,7 +55,7 @@ try {
     const p = await browser.newPage({ viewport: { width, height }, isMobile: true, hasTouch: true })
     const errors = []
     let connectedCollection = false
-    let testReinforce = false
+    let testReinforce = false, longSample = false
     p.on('pageerror', (e) => errors.push(e.message))
     await p.route('https://nagi.invalid/**', (r) => {
       const key = new URL(r.request().url()).pathname.slice(1)
@@ -79,7 +79,7 @@ try {
         key === 'nagi.json'
           ? JSON.stringify(connectedCollection ? collection : {})
           : key === 'media/0.txt'
-            ? (testReinforce?'星が見えた。\n新しい星。':'青い海です。\n次の行。\n🌊海が見える。\nうみは広い。')
+            ? (testReinforce?'星が見えた。\n新しい星。':'青い海です。\n次の行。\n🌊海が見える。\nうみは広い。'+(longSample?'\n猫と空と海。'.repeat(12):''))
             : apk['assets/' + key]
       if (!body) return r.abort()
       const type = {
@@ -226,6 +226,7 @@ try {
     delete collection.reviews
     {
       const before=await p.evaluate(()=>Nagi.journal())
+      longSample=true
       collection.works[0].narration='media/silence.wav'
       collection.works[0].subtitle='media/reading.srt'
       await p.reload()
@@ -236,6 +237,7 @@ try {
       await click('coverage')
       await p.getByRole('button',{name:'Ver termos por frequência'}).tap()
       await expect(p.locator('.profile-words')).toContainText('海')
+      longSample=false
       await shot('profile')
       await click('close','#popup')
       await click('cards','#nav')
