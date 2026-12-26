@@ -601,27 +601,38 @@ video {
 }
 #sample-player { display: block; max-width: 100%; max-height: 27vh; margin-inline: auto; border-radius: 12px }
 #sample-media:empty, audio#sample-player { display: none }
-:is(#other-lines,#study-picks) .example-filters {
+:is(#other-lines,#study-picks,#reinforce) .example-filters {
   display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0;
 }
-:is(#other-lines,#study-picks) .example-filters label { display: flex; flex: 1 1 170px; align-items: center; gap: 6px }
-:is(#other-lines,#study-picks) .example-filters input { width: 19px; height: 19px; flex: none }
-:is(#other-lines,#study-picks) .example-filters [aria-pressed=true] { background: var(--purple); color: var(--paper) }
-:is(#other-lines,#study-picks) .example-choice {
+:is(#other-lines,#study-picks,#reinforce) .example-filters label { display: flex; flex: 1 1 170px; align-items: center; gap: 6px }
+:is(#other-lines,#study-picks,#reinforce) .example-filters input { width: 19px; height: 19px; flex: none }
+:is(#other-lines,#study-picks,#reinforce) .example-filters [aria-pressed=true] { background: var(--purple); color: var(--paper) }
+:is(#other-lines,#study-picks,#reinforce) .example-choice {
   display: grid; width: 100%; gap: 7px; justify-items: start; text-align: left;
   padding: 13px; height: auto; white-space: normal; overflow-wrap: anywhere;
   border-radius: 14px; background: var(--paper); border: 1px solid var(--line);
 }
-:is(#other-lines,#study-picks) .example-choice small { color: var(--label); font-weight: 500 }
-:is(#other-lines,#study-picks) .example-choice b, :is(#other-lines,#study-picks) mark { color: var(--purple) }
-:is(#other-lines,#study-picks) .example-choice span[lang] { font-size: 18px; line-height: 1.6; line-break: strict }
-:is(#other-lines,#study-picks) mark { background: var(--tint); font-weight: 700 }
-:is(#other-lines,#study-picks) [role=status] { margin-top: 10px }
-#study-picks .example-choice { color: var(--ink); font-weight: 500; background: var(--bg) }
-#study-picks .example-choice b { font-size: 16px }
+:is(#other-lines,#study-picks,#reinforce) .example-choice small { color: var(--label); font-weight: 500 }
+:is(#other-lines,#study-picks,#reinforce) .example-choice b, :is(#other-lines,#study-picks,#reinforce) mark { color: var(--purple) }
+:is(#other-lines,#study-picks,#reinforce) .example-choice span[lang] { font-size: 18px; line-height: 1.6; line-break: strict }
+:is(#other-lines,#study-picks,#reinforce) mark { background: var(--tint); font-weight: 700 }
+:is(#other-lines,#study-picks,#reinforce) [role=status] { margin-top: 10px }
+:is(#study-picks,#reinforce) .example-choice { color: var(--ink); font-weight: 500; background: var(--bg) }
+:is(#study-picks,#reinforce) .example-choice b { font-size: 16px }
 #study-picks .example-filters { margin: 0 }
 #study-picks [hidden], #ear [hidden] { display: none }
 #ear { min-width: 0; overflow-wrap: anywhere }
+.practice-actions { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%,180px),1fr)) }
+#reinforce, #reinforce-list, #attachment { min-width: 0; overflow-wrap: anywhere }
+#reinforce select { min-width: 0; max-width: 100% }
+.ear-mode { display: grid; grid-template-columns: 1fr 1.35fr 1fr; padding: 4px; gap: 3px; background: var(--bg); border-radius: 15px }
+#ear .ear-mode button { padding: 6px 3px; min-width: 0; font-size: 13px; line-height: 1.2; white-space: normal; border-radius: 12px }
+#ear .ear-mode button[aria-pressed=false] { background: transparent; border-color: transparent; color: var(--label); box-shadow: none }
+#ear-text { min-width: 0; width: 100%; font-size: 18px; line-height: 1.5; resize: vertical; color: var(--ink); background: var(--paper) }
+#ear-correction { display: grid; gap: 4px; padding: 12px; border-radius: 12px; background: var(--paper); line-break: strict }
+#ear-correction [lang] { font-size: 17px; line-height: 1.5 }
+#ear-correction mark { border-radius: 4px; background: var(--tint); color: var(--purple); font-weight: bold; text-decoration: underline; text-underline-offset: 3px }
+#ear-rest { text-align: center; font-weight: 700; color: var(--purple) }
 .ear-filters, .ear-options, .ear-controls { display: flex; align-items: center; justify-content: center; gap: 8px }
 .ear-filters select { flex: 1; min-width: 0 }
 #ear button[aria-pressed=true] { color:var(--purple); background:var(--tint); border-color:var(--purple) }

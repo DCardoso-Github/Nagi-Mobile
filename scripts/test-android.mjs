@@ -55,6 +55,7 @@ try {
     const p = await browser.newPage({ viewport: { width, height }, isMobile: true, hasTouch: true })
     const errors = []
     let connectedCollection = false
+    let testReinforce = false
     p.on('pageerror', (e) => errors.push(e.message))
     await p.route('https://nagi.invalid/**', (r) => {
       const key = new URL(r.request().url()).pathname.slice(1)
@@ -76,7 +77,7 @@ try {
         key === 'nagi.json'
           ? JSON.stringify(connectedCollection ? collection : {})
           : key === 'media/0.txt'
-            ? '青い海です。\n次の行。\n🌊海が見える。\nうみは広い。'
+            ? (testReinforce?'星が見えた。\n新しい星。':'青い海です。\n次の行。\n🌊海が見える。\nうみは広い。')
             : apk['assets/' + key]
       if (!body) return r.abort()
       const type = {
@@ -160,7 +161,7 @@ try {
     await expect(p.locator('.deck')).toHaveCount(0)
     connectedCollection = true
     collection.examples[0].voice='media/silence.wav'
-    collection.reviews=[{id:'missed',card:'c1',stamp:1,grade:1}]
+    collection.reviews=[{id:'missed',card:'c1',stamp:Date.now()-60000,grade:1}]
     await p.reload()
     await click('review', '#nav')
     await click('listening-practice')
@@ -172,7 +173,53 @@ try {
     await p.locator('#ear-reveal').tap()
     await expect(p.locator('#ear-answer mark')).toHaveText('星')
     await shot('listening')
+    await p.getByRole('button',{name:'Ditado',exact:true}).tap()
+    await expect(p.locator('.ear-options button').last()).toBeHidden()
+    await p.getByLabel('Escreva o que ouviu').fill('星見える')
+    await p.locator('#ear-check').tap()
+    await expect(p.locator('#ear-correction')).toContainText('1 diferença')
+    await expect(p.locator('#ear-correction mark').last()).toHaveText('が')
+    await shot('dictation')
+    await p.getByLabel('Escreva o que ouviu').fill('ホシが見える')
+    await p.locator('#ear-check').tap()
+    await expect(p.locator('#ear-correction')).toContainText('Escrita correta')
+    await p.locator('#ear-reveal').tap()
+    await p.locator('#ear-reveal').tap()
+    await expect(p.locator('#ear-text')).toHaveValue('ホシが見える')
+    await p.getByRole('button',{name:'Ouvir e repetir',exact:true}).tap()
+    await p.getByRole('button',{name:'Ouvir frase'}).tap()
+    await p.getByRole('button',{name:'Interromper pausa'}).tap({timeout:6000})
+    await expect(p.locator('#ear-rest')).toBeHidden()
     await click('close','#popup')
+    {
+      const before=await p.evaluate(()=>Nagi.journal())
+      testReinforce=true
+      await click('reinforce')
+      await p.getByLabel('Baralho para reforçar').selectOption(collection.cards[0].deck)
+      await p.getByLabel('Incluir difíceis').check()
+      await expect(p.locator('#reinforce-list .example-choice')).toHaveCount(1)
+      await shot('reinforce')
+      await p.locator('#reinforce-list .example-choice').tap()
+      await p.getByLabel('Incluir trechos além do meu progresso').check()
+      await p.locator('#other-lines .example-choice').filter({hasText:'新しい星'}).tap()
+      await expect(p.locator('#attachment mark')).toHaveText('星')
+      await shot('attachment')
+      await click('save','#popup')
+      await expect(p.locator('#reinforce-list')).toContainText('2 exemplos')
+      await expect(p.getByLabel('Baralho para reforçar')).toHaveValue(collection.cards[0].deck)
+      await expect(p.getByLabel('Incluir difíceis')).toBeChecked()
+      await p.locator('#reinforce-list .example-choice').tap()
+      await p.getByLabel('Incluir trechos além do meu progresso').check()
+      await expect(p.locator('#other-lines .example-choice')).toHaveCount(1)
+      await expect(p.locator('#other-lines .example-choice')).toContainText('星が見えた')
+      const log=await p.evaluate(()=>JSON.parse(Nagi.journal()))
+      const ex=log.examples.at(-1)
+      assert.deepEqual([ex.card,ex.work,ex.pos,ex.sentence,ex.target,ex.offset16],['c1','w1',1,'新しい星。','星',3])
+      for(const key of ['schedule','reviews','cards'])
+        assert.deepEqual(log[key]??[],JSON.parse(before)[key]??[])
+      await p.evaluate(s=>localStorage.setItem('journal',s),before)
+      testReinforce=false
+    }
     delete collection.examples[0].voice
     delete collection.reviews
     await p.reload()

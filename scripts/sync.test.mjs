@@ -6,6 +6,45 @@ import { cleanSubtitle, correctCaption, phrases } from '../android/japaneseCapti
 import { grammarExamples } from '../android/grammar.js'
 import { listeningQueue, suggestions, termScanner } from '../android/studyQueue.js'
 import { knowledge } from '../android/sentenceIndex.js'
+import { alreadyAttached, checkDictation, pauseLength, reinforcement } from '../android/practice.js'
+
+test('ditado confere a ocorrência correta, aceita kana e preserva o restante da frase',()=>{
+  const ex={sentence:'海です。',target:'海',offset16:0}
+  const card={term:'海',reading:'うみ'}
+  for(const text of ['海です','うみです','ｳﾐ　デス！'])
+    assert.equal(checkDictation(ex,card,text).edits,0)
+  const result=checkDictation(ex,card,'海す')
+  assert.equal(result.edits,1)
+  assert.deepEqual(result.parts.filter(p=>p.wrong),[{expected:'で',answer:'',wrong:true}])
+  assert.equal(checkDictation(ex,card,'海でです').edits,1)
+  assert.equal(checkDictation(ex,card,'海デシ').edits,1)
+  assert.equal(checkDictation(ex,card,'。'),null)
+  assert.equal(checkDictation(ex,card,'海'.repeat(401)),null)
+  const pair={...ex,sentence:'海と海',offset16:2}
+  assert.ok(checkDictation(pair,card,'うみと海').edits>0)
+  assert.equal(checkDictation(pair,card,'海とうみ').edits,0)
+})
+
+test('pausa de repetição acompanha a duração efetiva e limita extremos',()=>{
+  assert.equal(pauseLength(4,.8),5)
+  assert.equal(pauseLength(600,1),30)
+  assert.equal(pauseLength(.1,1),1)
+  assert.equal(pauseLength(NaN,1),2)
+})
+
+test('reforço respeita sub-baralhos, suspensão, última nota e exemplos já salvos',()=>{
+  const card={id:'1',kind:'term',term:'海',reading:'うみ',deck:'日本語::練習'}
+  const cards=[card,{...card,id:'2'},{...card,id:'3',suspended:1},{...card,id:'4'}]
+  const reviews=cards.map(c=>({card:c.id,grade:c.id==='2'?2:1,stamp:10}))
+  reviews.unshift({card:'4',grade:3,stamp:11})
+  assert.deepEqual(reinforcement(cards,reviews).map(r=>r.card.id),['1'])
+  assert.deepEqual(reinforcement(cards,reviews,'日本語',true).map(r=>r.card.id),['1','2'])
+  assert.deepEqual(reinforcement(cards,reviews,'日本',true),[])
+  const ex={card:'1',sentence:'海です。',work:'a',pos:1}
+  assert.equal(alreadyAttached([ex],'1','a',ex.sentence,1.00005),true)
+  assert.equal(alreadyAttached([ex],'1','b',ex.sentence,1),false)
+  assert.equal(alreadyAttached([ex],'2','a',ex.sentence,1),false)
+})
 
 test('o filtro de gramática considera variantes e ignora cartões excluídos e frases separadas',()=>{
   const items=[{term:'てしまう / 〜ちゃう',id:'done'},{term:'しか〜ない',id:'only'}]

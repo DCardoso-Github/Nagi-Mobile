@@ -26,7 +26,7 @@ const group = items => {
 }
 
 export function examplePicker({panel,entry,works,db,cards,log,consumption,reader,asset,load,
-  highlight,choose,fmt,notify}) {
+  highlight,choose,fmt,notify,skip}) {
   panel.innerHTML = '<div class="example-filters"><button type="button" aria-pressed="false">Só i+1</button>'+
     '<label><input type="checkbox"> Incluir trechos além do meu progresso</label>'+
     (readingAlias(entry)?'<label><input type="checkbox"> Incluir escrita em hiragana</label>':'')+'</div>'+
@@ -96,6 +96,7 @@ export function examplePicker({panel,entry,works,db,cards,log,consumption,reader
             !(aliasStem && body.includes(aliasStem)))) continue
           const hit = occurrence(body,entry.term)
           if (!hit && !occurrence(body,alias)) continue
+          if (skip?.(w,body,position)) continue
           const timing = source.cues ? {s:position,e:item.end||rows[i+1]?.position} : source.times?.[i]
           matches.push({w,line,position,body,hit,timed:!!source.cues,timing})
           if (matches.length>400) break

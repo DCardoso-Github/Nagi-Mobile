@@ -38,6 +38,7 @@ const $ = (q) => document.querySelector(q)
 import { grades, gradeName, evidence, studyReference, queryForm, levelLabel } from './reference.js'
 import { examplePicker, suggestForReader } from './libraryExamples.js'
 import { listeningQueue } from './studyQueue.js'
+import { reinforcement, alreadyAttached, pauseLength, canDictate, checkDictation } from './practice.js'
 import { grammarExamples } from './grammar.js'
 import { daily, defaults, groups, schedule, syllabus, preferences } from './study.js'
 import { btn, esc, icon, tabs, tile, tool, title, sections, options, select, dailyView } from './ui.js'
@@ -297,6 +298,7 @@ function stopAudio() {
   audioRequest++
   Nagi.silence?.()
   if (audio) {
+    audio._clearGap?.()
     audio.onended = audio.onerror = null
     audio.pause()
     audio._disconnect?.()
@@ -438,13 +440,26 @@ function listeningPractice() {
   })
   const names=[...new Set(active.map(c=>c.deck))].sort()
   sheet('Treinar escuta','<section id="ear" class="stack">'+
+    '<div class="ear-mode" role="group" aria-label="Modo de treino">'+
+    '<button data-mode="listen" aria-pressed="true">Escuta</button>'+
+    '<button data-mode="shadow" aria-pressed="false">Ouvir e repetir</button>'+
+    '<button data-mode="write" aria-pressed="false">Ditado</button></div>'+
     '<div class="ear-filters"><select aria-label="Baralho de escuta"><option value="">Todos os baralhos</option>'+
     names.map(d=>'<option value="'+esc(d)+'">'+esc(d.replaceAll('::',' › '))+'</option>').join('')+
     '</select><button aria-pressed="false">Só erros</button></div>'+
     '<div id="ear-clip" class="stack"></div>'+
     '<small>Os cartões com erro na última revisão aparecem primeiro. Este treino preserva os intervalos e o histórico de consumo.</small></section>')
-  const deck=$('#ear select'), errors=$('#ear button'), panel=$('#ear-clip')
-  let list=[], index=0, repeat=false, continuous=false, speed=1
+  const deck=$('#ear select'), errors=$('.ear-filters button'), panel=$('#ear-clip')
+  let list=[], index=0, repeat=false, continuous=false, speed=1, mode='listen'
+  const tabs=document.querySelectorAll('#ear [data-mode]')
+  for (const tab of tabs) tab.onclick=()=>{
+    if (mode===tab.dataset.mode) return
+    mode=tab.dataset.mode
+    repeat=false
+    continuous=mode==='shadow'
+    for (const t of tabs) t.setAttribute('aria-pressed',String(t===tab))
+    show(index)
+  }
   function show(n,start=false) {
     stopAudio()
     index=n
@@ -455,29 +470,47 @@ function listeningPractice() {
       return
     }
     const {card,ex,missed}=item
+    const writing=mode==='write', shadow=mode==='shadow'
+    const prompt=writing ? (canDictate(ex.sentence) ?
+      '<label for="ear-text">Escreva o que ouviu</label><textarea id="ear-text" lang="ja" rows="2" maxlength="800" spellcheck="false" autocomplete="off"></textarea>'+
+      '<button id="ear-check" disabled>Conferir escrita</button>' :
+      '<small>Escolha uma frase de até 400 caracteres para o ditado.</small>') :
+      icon('Escuta')+'<b>'+(shadow?'Repita em voz alta durante a pausa':'Ouça a frase')+'</b>'
     panel.innerHTML='<small>Frase '+(n+1)+' de '+list.length+(missed?' · Errou na última revisão':'')+'</small>'+
-      '<div class="ear-prompt"><div id="ear-hidden">'+icon('Escuta')+'<b>Ouça e repita em voz alta</b></div>'+
+      '<div class="ear-prompt"><div id="ear-hidden">'+prompt+'</div>'+
+      '<div id="ear-correction" role="status" hidden></div>'+
       '<div id="ear-answer" hidden><div lang="ja" class="jp">'+highlight(ex.sentence,ex.target,ex.offset16)+
       '</div><p lang="ja">'+esc(card.term+'　'+(card.reading||''))+'</p><small>'+esc(sourceTitles.get(ex.work)||card.deck)+
       '</small></div><button id="ear-reveal" class="link">Revelar frase</button></div>'+
       '<div class="ear-controls"><button aria-label="Frase anterior" '+(n?'':'disabled')+'>'+icon('back')+'</button>'+
       '<button class="primary" aria-label="Ouvir frase">'+icon('play')+'</button>'+
       '<button aria-label="Próxima frase" '+(n+1<list.length?'':'disabled')+'>'+icon('arrow')+'</button></div>'+
+      '<small id="ear-rest" role="status" hidden></small>'+
       '<small id="ear-error" role="alert" hidden>Áudio indisponível. Sincronize as mídias ou passe à próxima frase.</small>'+
       '<div class="ear-options"><button aria-pressed="'+repeat+'">Repetir</button>'+
-      '<button aria-pressed="'+continuous+'">Avançar ao fim</button>'+
+      '<button aria-pressed="'+continuous+'" '+(writing?'hidden':'')+'>Avançar ao fim</button>'+
       '<select aria-label="Velocidade da escuta">'+[.75,.9,1,1.25,1.5].map(v=>'<option value="'+v+'">'+v+'×</option>').join('')+
       '</select></div>'
     const [prev,toggle,next]=panel.querySelectorAll('.ear-controls button')
     const [loop,advance]=panel.querySelectorAll('.ear-options button'), rate=panel.querySelector('select')
+    // Keep playback above the keyboard even after expanding the comparison.
+    if (writing) panel.querySelector('.ear-prompt').before(panel.querySelector('.ear-controls'))
     const sound=audio=new Audio()
     sound.volume=log.prefs.volume/100
-    sound.loop=repeat
+    sound.loop=repeat && !shadow
+    let gap
+    const rest=$('#ear-rest')
     rate.value=String(speed)
     if(log.prefs.normalize) balance(sound)
     const status=()=>{
-      toggle.setAttribute('aria-label',sound.paused?'Ouvir frase':'Pausar frase')
-      toggle.innerHTML=icon(sound.paused?'play':'pause')
+      toggle.setAttribute('aria-label',gap?'Interromper pausa':sound.paused?'Ouvir frase':'Pausar frase')
+      toggle.innerHTML=icon(!gap && sound.paused?'play':'pause')
+    }
+    sound._clearGap=()=>{
+      clearTimeout(gap)
+      gap=undefined
+      rest.hidden=true
+      status()
     }
     function failed(){
       if(audio===sound && panel.isConnected) {
@@ -494,25 +527,58 @@ function listeningPractice() {
     sound.onplay=sound.onpause=status
     sound.onerror=failed
     sound.onended=()=>{
-      if (continuous && n+1<list.length && panel.isConnected && sound===audio) show(n+1,true)
-      else status()
+      if (!panel.isConnected || sound!==audio) return
+      function finish(){
+        if (!panel.isConnected || sound!==audio) return
+        sound._clearGap()
+        if (repeat) play()
+        else if (continuous && n+1<list.length) show(n+1,true)
+      }
+      if (!shadow) return finish()
+      const seconds=pauseLength(sound.duration,speed)
+      rest.textContent='Sua vez · '+seconds.toLocaleString('pt-BR',{maximumFractionDigits:1})+' s'
+      rest.hidden=false
+      gap=setTimeout(finish,seconds*1000)
+      status()
     }
     sound.preload='metadata'
     sound.src=ex.voice
-    toggle.onclick=()=>sound.paused?play():sound.pause()
+    toggle.onclick=()=>gap?sound._clearGap():sound.paused?play():sound.pause()
     prev.onclick=()=>show(n-1,!sound.paused)
     next.onclick=()=>show(n+1,!sound.paused)
     rate.onchange=()=>{sound.playbackRate=speed=+rate.value}
     function modes(looping,auto){
-      sound.loop=repeat=looping
+      repeat=looping
+      sound.loop=repeat && !shadow
       continuous=auto
       loop.setAttribute('aria-pressed',String(repeat))
       advance.setAttribute('aria-pressed',String(continuous))
     }
     loop.onclick=()=>modes(!repeat,false)
     advance.onclick=()=>modes(false,!continuous)
+    const input=$('#ear-text'), correction=$('#ear-correction')
+    if(input){
+      const check=$('#ear-check')
+      input.oninput=()=>{
+        correction.hidden=true
+        check.disabled=!canDictate(input.value)
+      }
+      check.onclick=()=>{
+        const result=checkDictation(ex,card,input.value)
+        if (!result) return
+        const line=key=>'<div lang="ja">'+result.parts.map(part=>
+          part.wrong?'<mark>'+esc(part[key]||'＿')+'</mark>':esc(part[key])).join('')+'</div>'
+        correction.innerHTML=result.edits?
+          '<b>'+result.edits+(result.edits===1?' diferença':' diferenças')+'</b>'+
+          '<small>Sua escrita</small>'+line('answer')+'<small>Referência</small>'+line('expected'):
+          '<b>Escrita correta</b>'
+        correction.innerHTML+='<small>Frase original</small><div lang="ja">'+esc(ex.sentence)+'</div>'
+        correction.hidden=false
+      }
+    }
     $('#ear-reveal').onclick=e=>{
       const visible=$('#ear-answer').hidden
+      correction.hidden=true
       $('#ear-answer').hidden=!visible
       $('#ear-hidden').hidden=visible
       e.currentTarget.textContent=visible?'Ocultar frase':'Revelar frase'
@@ -529,6 +595,46 @@ function listeningPractice() {
     refresh()
   }
   refresh()
+}
+function reinforceVocabulary(filters={}) {
+  const active=cards.filter(c=>!disabled.has(c.id)).map(c=>({...c,suspended:0}))
+  const names=[...new Set(active.map(c=>c.deck))].sort()
+  const counts=new Map()
+  for(const ex of examples)counts.set(ex.card,(counts.get(ex.card)||0)+1)
+  sheet('Reforçar vocabulário','<section id="reinforce" class="stack">'+
+    '<select aria-label="Baralho para reforçar"><option value="">Todos os baralhos</option>'+
+    names.map(d=>'<option value="'+esc(d)+'">'+esc(d.replaceAll('::',' › '))+'</option>').join('')+
+    '</select><label class="auto"><input type="checkbox"> Incluir difíceis</label>'+
+    '<small>Escolha um cartão para acrescentar outra frase da biblioteca. A lista considera a última resposta de cada cartão.</small>'+
+    '<div class="stack" id="reinforce-list"></div></section>')
+  const select=$('#reinforce select'), include=$('#reinforce input'), panel=$('#reinforce-list')
+  if(names.includes(filters.deck))select.value=filters.deck
+  include.checked=!!filters.hard
+  function draw() {
+    const items=reinforcement(active,reviews,select.value,include.checked)
+    panel.textContent=items.length?'':'Nenhum cartão de vocabulário para reforçar nesta seleção.'
+    const more=document.createElement('button')
+    more.textContent='Mostrar mais'
+    let index=0
+    function append(){
+      more.remove()
+      for(const {card,grade,stamp} of items.slice(index,index+24)){
+        const b=document.createElement('button'), count=counts.get(card.id)||0
+        b.className='example-choice'
+        b.innerHTML='<b lang="ja">'+esc(card.term+'　'+card.reading)+'</b><small>'+
+          esc(card.deck.replaceAll('::',' › '))+' · '+count+(count===1?' exemplo':' exemplos')+'</small><small>'+
+          (grade===1?'Errei':'Difícil')+' · '+new Date(stamp).toLocaleDateString('pt-BR')+'</small>'
+        b.onclick=()=>findExamples(card,false,card,{deck:select.value,hard:include.checked})
+        panel.append(b)
+      }
+      index+=24
+      if(index<items.length)panel.append(more)
+    }
+    more.onclick=append
+    append()
+  }
+  select.onchange=include.onchange=draw
+  draw()
 }
 function decks() {
   const items = getGroups()
@@ -565,7 +671,8 @@ function decks() {
         ? btn('study-all', icon('play') + 'Revisar tudo', 'primary')
         : btn('progress', 'Estudar JLPT', 'sub')) +
       '</div>' +
-      (cards.length?btn('listening-practice',icon('Escuta')+'Treinar escuta','sub'):'') +
+      (cards.length?'<div class="practice-actions">'+btn('listening-practice',icon('Escuta')+'Treinar escuta','sub')+
+        btn('reinforce',icon('study')+'Reforçar vocabulário','sub')+'</div>':'') +
       '<div class="row"><h2>Baralhos</h2>' +
       btn('new-deck', icon('add') + 'Novo baralho', 'link') +
       '</div><div class="decks">' +
@@ -1377,6 +1484,7 @@ function cardDetails(i) {
     history.map(r=>'<div class="row line"><small>'+new Date(r.stamp).toLocaleString('pt-BR')+'</small><b>'+esc(['','Errei','Difícil','Bom','Fácil'][r.grade])+'</b><small>'+num(Math.round(r.duration/100)/10)+' s</small></div>').join('')+
     '</details>'+
       btn('edit-card', icon('edit') + 'Editar cartão', 'primary', i) +
+      (c.kind==='term' && c.reading?btn('attach-example',icon('add')+'Adicionar exemplo da biblioteca','sub',i):'') +
       '<div class="filters">' +
       btn('suspend', disabled.has(c.id) ? 'Reativar' : 'Suspender', 'sub', i) +
       btn('trash-card', icon('trash') + 'Lixeira', 'again', i) +
@@ -1924,7 +2032,7 @@ function dialog(query = '', only = false, edit, lesson, scanAt) {
     if(sample)repairOptions(edit,examples.filter(e=>e.card===edit.id))
   }
 }
-function findExamples(entry, local=false) {
+function findExamples(entry, local=false, destination, filters) {
   if (!local) sheet('Na minha biblioteca','<b lang="ja">'+esc(entry.term+'　'+(entry.reading||''))+
     '</b><section id="other-lines"></section>')
   const panel = $('#other-lines')
@@ -1936,7 +2044,9 @@ function findExamples(entry, local=false) {
   panel.hidden = false
   const mount = document.createElement('div')
   panel.replaceChildren(mount)
+  const existing=destination?examples.filter(x=>x.card===destination.id):[]
   examplePicker({panel:mount,entry,works:local?[reader.w]:openShelf(),db,cards,log,consumption,
+    skip:destination?(w,text,pos)=>alreadyAttached(existing,destination.id,w.id,text,pos):null,
     reader,asset,highlight,fmt,notify,load:async(w,rows,pages)=>{
       if (w.kind==='Mangá') return {pages,first:pages.some(x=>x.number===0)?0:1}
       const source = {w}
@@ -1944,6 +2054,7 @@ function findExamples(entry, local=false) {
       return source
     },
     choose(row) {
+      if(destination)return confirmExample(destination,row,filters)
       if (!local) {
         closeDialog()
         decks()
@@ -1959,6 +2070,18 @@ function findExamples(entry, local=false) {
       applyExample(row)
     },
   })
+}
+function confirmExample(card,row,filters) {
+  sheet('Adicionar exemplo','<div class="stack" id="attachment">'+
+    '<button class="link" id="other-options">'+icon('back')+'Outras frases</button>'+
+    '<b lang="ja">'+esc(card.term+'　'+card.reading)+'</b><small>'+esc(card.deck.replaceAll('::',' › '))+'</small>'+
+    '<div lang="ja" class="jp">'+highlight(row.body,row.surface,row.at)+'</div>'+
+    '<div class="stack" id="sample-media"></div>'+
+    '<small>A definição, os exemplos anteriores e as revisões serão mantidos.</small>'+
+    btn('save',icon('add')+'Adicionar ao cartão','primary')+'</div>')
+  $('#attachment')._target={card,row,filters}
+  $('#other-options').onclick=()=>findExamples(card,false,card,filters)
+  sampleMedia(row)
 }
 function applyExample(row) {
   const sentence = $('#sentence')
@@ -2125,6 +2248,16 @@ async function saveCard() {
   try {await persistCard()} catch(e){notify(e.message||'Não foi possível gravar o cartão.')} finally {saving=false;button.disabled=false}
 }
 async function persistCard() {
+  const destination=$('#attachment')?._target
+  if(destination) {
+    const {card,row}=destination
+    const current=cards.find(c=>c.id===card.id)
+    if(!current || current.term!==card.term || current.reading!==card.reading || current.kind!==card.kind ||
+       !row.body.startsWith(row.surface,row.at))return notify('O cartão mudou. Confira a seleção.')
+    const clip=$('#with-clip')?.checked && getClip()
+    if($('#with-clip')?.checked && !clip)return
+    return saveExample({...current,w:row.w,picked:row,clip,sentence:row.body,target:row.surface,offset16:row.at},current,destination.filters)
+  }
   const value = (id) => $('#' + id).value.trim()
   const term = value('term'),
     reading = value('reading') || term,
@@ -2191,19 +2324,23 @@ async function persistCard() {
     }
     return
   }
+  return saveExample({w,picked,clip,sentence,target,offset16,term,reading,definition,kind,deck,labels})
+}
+async function saveExample({w,picked,clip,sentence,target,offset16,term,reading,definition,kind,deck,labels},destination,filters) {
+  const now=Date.now()
   const pos = picked?.position ?? ((reader?.position || 0) + ($('.page.second.selected') ? 1 : 0))
   const frame = $('video#sample-player')
   if (picked && frame && !frame.error && (frame.seeking || frame.readyState<2))
     return notify('Aguarde a prévia da imagem antes de salvar.')
   if (picked && $('#sample-page') && !$('#sample-page').complete)
     return notify('Aguarde o carregamento da página.')
-  let c=cards.find(x=>x.deck===deck && x.term===term && x.reading===reading && x.definition===definition && x.kind===kind)
-  if(c && examples.some(e=>e.card===c.id && e.sentence===sentence && e.work===w.id && e.pos===pos))
+  let c=destination||cards.find(x=>x.deck===deck && x.term===term && x.reading===reading && x.definition===definition && x.kind===kind)
+  if(c && alreadyAttached(examples,c.id,w.id,sentence,pos))
     return notify('Este exemplo já existe.')
   const mediaTitle=term+'_'+reading
   let voice=''
   if(clip){
-    const panel=$('#popup #term')
+    const panel=$('#popup #sample-media')
     voice=await drive.native('clip',{...clip,title:mediaTitle+'_Frase_'+w.title})
     if(!asset(voice))throw Error('Falha ao salvar o áudio. Confira o recorte.')
     if(!panel.isConnected)return
@@ -2243,14 +2380,14 @@ async function persistCard() {
       const canvas = document.createElement('canvas'),
         width = src.videoWidth || src.naturalWidth,
         height = src.videoHeight || src.naturalHeight
-      const [x, y, w, h] = $('#crop')?._rect || [0, 0, width, height]
-      const scale = Math.min(1, 1600 / Math.max(w, h))
-      canvas.width = w * scale
-      canvas.height = h * scale
-      if (w && h) {
+      const [x, y, cw, ch] = $('#crop')?._rect || [0, 0, width, height]
+      const scale = Math.min(1, 1600 / Math.max(cw, ch))
+      canvas.width = cw * scale
+      canvas.height = ch * scale
+      if (cw && ch) {
         const ctx=canvas.getContext('2d')
         ctx.imageSmoothingQuality='high'
-        ctx.drawImage(src, x, y, w, h, 0, 0, canvas.width, canvas.height)
+        ctx.drawImage(src, x, y, cw, ch, 0, 0, canvas.width, canvas.height)
         for (const quality of [.91,.86,.8,.74]){
           const data=canvas.toDataURL('image/jpeg',quality).split(',')[1]
           if(data.length<=2500000){image=Nagi.snapshot(data,mediaTitle+'_Imagem_'+w.title);break}
@@ -2272,8 +2409,10 @@ async function persistCard() {
     synth: 0,
     created: now,
   }
-  saveFormat(c.id, definition)
-  if(log.rich[c.id])c.rich=log.rich[c.id].html
+  if (!destination) {
+    saveFormat(c.id, definition)
+    if(log.rich[c.id])c.rich=log.rich[c.id].html
+  }
   examples.push(sample)
   log.examples.push(sample)
   if (!store()) {
@@ -2281,6 +2420,11 @@ async function persistCard() {
     return
   }
   closeDialog()
+  if (destination) {
+    if (filters) reinforceVocabulary(filters)
+    else cardDetails(cards.findIndex(x=>x.id===c.id))
+    return notify(captureFailed?'Exemplo adicionado sem imagem.':'Exemplo adicionado ao cartão.')
+  }
   if (!reader) go('cards')
   if(captureFailed)return notify('Cartão salvo sem imagem. Não foi possível capturar o quadro.')
   notify('Cartão salvo em ' + deck)
@@ -3170,6 +3314,8 @@ document.addEventListener('click', (e) => {
   if (tabs[a]) return go(a)
   if (a==='study-picks') return readerSuggestions()
   if (a==='listening-practice') return listeningPractice()
+  if (a==='reinforce') return reinforceVocabulary()
+  if (a==='attach-example' && cards[i]) return findExamples(cards[i],false,cards[i])
   if (action(a, b.dataset.i, i)) return
   switch (a) {
     case 'begin':
