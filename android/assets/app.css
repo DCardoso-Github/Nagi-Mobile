@@ -599,6 +599,45 @@ video {
   height: 20px;
   accent-color: var(--purple);
 }
+#sample-player { display: block; max-width: 100%; max-height: 27vh; margin-inline: auto; border-radius: 12px }
+#sample-media:empty, audio#sample-player { display: none }
+:is(#other-lines,#study-picks) .example-filters {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0;
+}
+:is(#other-lines,#study-picks) .example-filters label { display: flex; flex: 1 1 170px; align-items: center; gap: 6px }
+:is(#other-lines,#study-picks) .example-filters input { width: 19px; height: 19px; flex: none }
+:is(#other-lines,#study-picks) .example-filters [aria-pressed=true] { background: var(--purple); color: var(--paper) }
+:is(#other-lines,#study-picks) .example-choice {
+  display: grid; width: 100%; gap: 7px; justify-items: start; text-align: left;
+  padding: 13px; height: auto; white-space: normal; overflow-wrap: anywhere;
+  border-radius: 14px; background: var(--paper); border: 1px solid var(--line);
+}
+:is(#other-lines,#study-picks) .example-choice small { color: var(--label); font-weight: 500 }
+:is(#other-lines,#study-picks) .example-choice b, :is(#other-lines,#study-picks) mark { color: var(--purple) }
+:is(#other-lines,#study-picks) .example-choice span[lang] { font-size: 18px; line-height: 1.6; line-break: strict }
+:is(#other-lines,#study-picks) mark { background: var(--tint); font-weight: 700 }
+:is(#other-lines,#study-picks) [role=status] { margin-top: 10px }
+#study-picks .example-choice { color: var(--ink); font-weight: 500; background: var(--bg) }
+#study-picks .example-choice b { font-size: 16px }
+#study-picks .example-filters { margin: 0 }
+#study-picks [hidden], #ear [hidden] { display: none }
+#ear { min-width: 0; overflow-wrap: anywhere }
+.ear-filters, .ear-options, .ear-controls { display: flex; align-items: center; justify-content: center; gap: 8px }
+.ear-filters select { flex: 1; min-width: 0 }
+#ear button[aria-pressed=true] { color:var(--purple); background:var(--tint); border-color:var(--purple) }
+.ear-prompt {
+  display: grid; gap: 12px; align-content: center; text-align: center;
+  padding: 14px; min-height: 170px; border-radius: 18px;
+  background: linear-gradient(140deg, var(--tint), var(--bg))
+}
+#ear-hidden { display: grid; justify-items: center; gap: 12px }
+#ear-hidden svg { width: 30px; height: 30px; color: var(--purple) }
+#ear-answer .jp { font-size: 21px; line-height: 1.7; line-break: strict }
+#ear-answer mark { color: var(--purple); background: transparent; font-weight: 700 }
+.ear-controls .primary { width: 54px; height: 54px; border-radius: 50% }
+.ear-options { flex-wrap: wrap }
+.ear-options button, .ear-options select { width: auto; padding: 8px; font-size: 13px }
+
 .result {
   display: grid;
   gap: 5px;

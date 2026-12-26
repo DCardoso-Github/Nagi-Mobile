@@ -3,6 +3,36 @@ import { test } from 'node:test'
 import { changes, combine } from '../android/sync.js'
 import { alignSubtitles, speechIntervals, adjacentCue } from '../android/subtitleSync.js'
 import { cleanSubtitle, correctCaption, phrases } from '../android/japaneseCaption.js'
+import { grammarExamples } from '../android/grammar.js'
+import { listeningQueue, suggestions, termScanner } from '../android/studyQueue.js'
+import { knowledge } from '../android/sentenceIndex.js'
+
+test('o filtro de gramática considera variantes e ignora cartões excluídos e frases separadas',()=>{
+  const items=[{term:'てしまう / 〜ちゃう',id:'done'},{term:'しか〜ない',id:'only'}]
+  const examples=['寝ちゃった。','猫しか','いない。'].map(sentence=>({sentence,card:'ok'}))
+  examples.push({sentence:'猫しかいない。',card:'trash'})
+  const result=grammarExamples(items,examples,[{id:'ok'}])
+  assert.equal(result.size,1)
+  assert.equal(result.get('done')[0].surface,'ちゃった')
+})
+
+test('filtra a fila de escuta pela última resposta, pelo baralho e pela gravação da frase',()=>{
+  const cards=['a','b','c'].map(id=>({id,deck:'日本語::例'}))
+  const clips=cards.map(c=>({card:c.id,sentence:'空。',voice:c.id==='c'?'':'audio'}))
+  const reviews=[{card:'a',grade:3,stamp:2},{card:'a',grade:1,stamp:1},{card:'b',grade:1,stamp:2}]
+  assert.deepEqual(listeningQueue(cards,clips,reviews,'日本語',true).map(x=>x.card.id),['b'])
+  assert.equal(listeningQueue(cards,clips,reviews,'日本').length,0)
+})
+
+test('sugere uma flexão na posição original sem incluir trechos posteriores ao progresso',()=>{
+  const words=[{term:'歩く',reading:'あるく',level:'N5'}]
+  const scan=termScanner(words), lines=['🌊歩きました。','歩いた。'], places=[]
+  lines.forEach((s,line)=>scan(s,p=>places.push({...p,line})))
+  const list=suggestions([{...words[0],kind:'term',state:'Sem cartão',places}],lines,0,'N5',knowledge(words))
+  assert.equal(list[0].best.at,2)
+  assert.equal(list[0].best.surface,'歩きました')
+  assert.equal(list[0].count,1)
+})
 
 test('aligns subtitles with a second track or the detected speech and skips gaps',async()=>{
   const rows=Array.from({length:140},(_,i)=>{

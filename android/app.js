@@ -36,6 +36,9 @@ import { changes, combine } from './sync.js'
 import { unzipSync, strFromU8 } from 'fflate'
 const $ = (q) => document.querySelector(q)
 import { grades, gradeName, evidence, studyReference, queryForm, levelLabel } from './reference.js'
+import { examplePicker, suggestForReader } from './libraryExamples.js'
+import { listeningQueue } from './studyQueue.js'
+import { grammarExamples } from './grammar.js'
 import { daily, defaults, groups, schedule, syllabus, preferences } from './study.js'
 import { btn, esc, icon, tabs, tile, tool, title, sections, options, select, dailyView } from './ui.js'
 const uid = () =>
@@ -199,7 +202,10 @@ function init() {
   for (const [id, paused] of Object.entries(log.paused))
     if (paused) disabled.add(id)
     else disabled.delete(id)
+  const byReview = new Map([...db.review_examples,...cloud.flatMap(x=>x.review_examples||[]),
+    ...log.review_examples].map(x=>[x.review,x.example]))
   reviews = unique([...db.reviews, ...cloud.flatMap((x) => x.reviews || []), ...log.reviews])
+    .map(r=>r.example || !byReview.has(r.id) ? r : {...r,example:byReview.get(r.id)})
   const history=activity(db,{...log,trash:{}},cloud)
   consumption = history.sessions
   stats = daily({sessions:consumption,reviews})
@@ -422,6 +428,108 @@ function connect() {
   document.querySelectorAll('button').forEach((b) => (b.disabled = true))
   Nagi.connect(code, delta([...document.querySelectorAll('.net-work:checked')].map(el=>$('#app')._network[Number(el.value)])))
 }
+function listeningPractice() {
+  const active=cards.filter(c=>!disabled.has(c.id)).map(c=>({...c,suspended:0}))
+  const clips=examples.map(ex=>{
+    const fragment=log.fragments[ex.id]
+    const voice=asset(ex.voice)||asset(fragment)||
+      (typeof fragment==='string' && /^data:audio\/(ogg|mpeg);base64,/.test(fragment)?fragment:'')
+    return {...ex,voice}
+  })
+  const names=[...new Set(active.map(c=>c.deck))].sort()
+  sheet('Treinar escuta','<section id="ear" class="stack">'+
+    '<div class="ear-filters"><select aria-label="Baralho de escuta"><option value="">Todos os baralhos</option>'+
+    names.map(d=>'<option value="'+esc(d)+'">'+esc(d.replaceAll('::',' › '))+'</option>').join('')+
+    '</select><button aria-pressed="false">Só erros</button></div>'+
+    '<div id="ear-clip" class="stack"></div>'+
+    '<small>Os cartões com erro na última revisão aparecem primeiro. Este treino preserva os intervalos e o histórico de consumo.</small></section>')
+  const deck=$('#ear select'), errors=$('#ear button'), panel=$('#ear-clip')
+  let list=[], index=0, repeat=false, continuous=false, speed=1
+  function show(n,start=false) {
+    stopAudio()
+    index=n
+    const item=list[n]
+    if (!item) {
+      panel.textContent=errors.getAttribute('aria-pressed')==='true' ? 'Nenhum erro recente com áudio nesta seleção.' :
+        'Crie um cartão com áudio da frase ou sincronize as gravações para começar.'
+      return
+    }
+    const {card,ex,missed}=item
+    panel.innerHTML='<small>Frase '+(n+1)+' de '+list.length+(missed?' · Errou na última revisão':'')+'</small>'+
+      '<div class="ear-prompt"><div id="ear-hidden">'+icon('Escuta')+'<b>Ouça e repita em voz alta</b></div>'+
+      '<div id="ear-answer" hidden><div lang="ja" class="jp">'+highlight(ex.sentence,ex.target,ex.offset16)+
+      '</div><p lang="ja">'+esc(card.term+'　'+(card.reading||''))+'</p><small>'+esc(sourceTitles.get(ex.work)||card.deck)+
+      '</small></div><button id="ear-reveal" class="link">Revelar frase</button></div>'+
+      '<div class="ear-controls"><button aria-label="Frase anterior" '+(n?'':'disabled')+'>'+icon('back')+'</button>'+
+      '<button class="primary" aria-label="Ouvir frase">'+icon('play')+'</button>'+
+      '<button aria-label="Próxima frase" '+(n+1<list.length?'':'disabled')+'>'+icon('arrow')+'</button></div>'+
+      '<small id="ear-error" role="alert" hidden>Áudio indisponível. Sincronize as mídias ou passe à próxima frase.</small>'+
+      '<div class="ear-options"><button aria-pressed="'+repeat+'">Repetir</button>'+
+      '<button aria-pressed="'+continuous+'">Avançar ao fim</button>'+
+      '<select aria-label="Velocidade da escuta">'+[.75,.9,1,1.25,1.5].map(v=>'<option value="'+v+'">'+v+'×</option>').join('')+
+      '</select></div>'
+    const [prev,toggle,next]=panel.querySelectorAll('.ear-controls button')
+    const [loop,advance]=panel.querySelectorAll('.ear-options button'), rate=panel.querySelector('select')
+    const sound=audio=new Audio()
+    sound.volume=log.prefs.volume/100
+    sound.loop=repeat
+    rate.value=String(speed)
+    if(log.prefs.normalize) balance(sound)
+    const status=()=>{
+      toggle.setAttribute('aria-label',sound.paused?'Ouvir frase':'Pausar frase')
+      toggle.innerHTML=icon(sound.paused?'play':'pause')
+    }
+    function failed(){
+      if(audio===sound && panel.isConnected) {
+        $('#ear-error').hidden=false
+        status()
+      }
+    }
+    function play(){
+      $('#ear-error').hidden=true
+      if (sound.error) sound.load()
+      sound.playbackRate=speed
+      sound.play().catch(failed)
+    }
+    sound.onplay=sound.onpause=status
+    sound.onerror=failed
+    sound.onended=()=>{
+      if (continuous && n+1<list.length && panel.isConnected && sound===audio) show(n+1,true)
+      else status()
+    }
+    sound.preload='metadata'
+    sound.src=ex.voice
+    toggle.onclick=()=>sound.paused?play():sound.pause()
+    prev.onclick=()=>show(n-1,!sound.paused)
+    next.onclick=()=>show(n+1,!sound.paused)
+    rate.onchange=()=>{sound.playbackRate=speed=+rate.value}
+    function modes(looping,auto){
+      sound.loop=repeat=looping
+      continuous=auto
+      loop.setAttribute('aria-pressed',String(repeat))
+      advance.setAttribute('aria-pressed',String(continuous))
+    }
+    loop.onclick=()=>modes(!repeat,false)
+    advance.onclick=()=>modes(false,!continuous)
+    $('#ear-reveal').onclick=e=>{
+      const visible=$('#ear-answer').hidden
+      $('#ear-answer').hidden=!visible
+      $('#ear-hidden').hidden=visible
+      e.currentTarget.textContent=visible?'Ocultar frase':'Revelar frase'
+    }
+    if(start)play()
+  }
+  function refresh(){
+    list=listeningQueue(active,clips,reviews,deck.value,errors.getAttribute('aria-pressed')==='true')
+    show(0)
+  }
+  deck.onchange=refresh
+  errors.onclick=()=>{
+    errors.setAttribute('aria-pressed',String(errors.getAttribute('aria-pressed')!=='true'))
+    refresh()
+  }
+  refresh()
+}
 function decks() {
   const items = getGroups()
   const total = items.reduce((sum, [, g]) => sum + g.queue.length, 0)
@@ -457,6 +565,7 @@ function decks() {
         ? btn('study-all', icon('play') + 'Revisar tudo', 'primary')
         : btn('progress', 'Estudar JLPT', 'sub')) +
       '</div>' +
+      (cards.length?btn('listening-practice',icon('Escuta')+'Treinar escuta','sub'):'') +
       '<div class="row"><h2>Baralhos</h2>' +
       btn('new-deck', icon('add') + 'Novo baralho', 'link') +
       '</div><div class="decks">' +
@@ -1274,11 +1383,13 @@ function cardDetails(i) {
       '</div>',
   )
 }
-let topics = [], joyo = false, schoolGrade = grades[0]
+let topics = [], joyo = false, schoolGrade = grades[0], grammarMatches = new Map()
 function progressPage() {
   const level = activeLevel || log.prefs.level
   const items = studyReference().filter(x=>joyo ? x.grade && (schoolGrade===grades[0]||gradeName(x.grade)===schoolGrade) :
     x.kind===area && x.level===level)
+  const grammar=!joyo && area==='grammar'
+  grammarMatches=grammar?grammarExamples(items,examples,cards):new Map()
   const rank = evidence(cards, log.mastery)
   const { week } = stats,
     n = week.reduce((sum, d) => sum + d.reviews, 0),
@@ -1332,7 +1443,8 @@ function progressPage() {
       '<div class="filters"><input type="search" id="query" placeholder="Buscar" aria-label="Buscar na lista de estudo">' +
       select(
         'scope',
-        ['Todos', 'Prioridades', 'Faltam', 'No baralho', 'Aprendendo', 'Dominados'].map((k) => [k, k]),
+        ['Todos', 'Prioridades', 'Faltam', 'No baralho', 'Aprendendo', 'Dominados',
+          ...(grammar?['Nos exemplos · '+grammarMatches.size]:[])].map((k) => [k, k]),
         'Todos',
         'Filtrar',
       ) +
@@ -1347,7 +1459,7 @@ function progressPage() {
       '<div class="steps">'+['Faltam','No baralho','Aprendendo','Dominados'].map((label,i)=>'<span><small>'+label+'</small><b>'+num(counts[i])+'</b></span>').join('')+'</div>'
     const list = items.filter(x=>
       (!q||queryForm([x.term,x.reading,x.definition,...(x.words||[])].join(' ')).includes(q))&&
-      (!scope||(scope===1?log.priorities[x.id]:rank(x)===scope-2)))
+      (!scope||(scope===1?log.priorities[x.id]:scope===6?grammarMatches.has(x.id):rank(x)===scope-2)))
     topics = list.slice(offset, offset + 36)
     $('#topics').innerHTML =
       pager(list.length, offset, 'item', 'itens') +
@@ -1398,6 +1510,8 @@ function topic(i) {
       '</div>' +
       (t.definition ? '<div class="meaning">' + definition(t.definition) + '</div>' : '') +
       (t.example ? '<p class="jp" lang="ja">' + highlight(t.example, t.term, 0) + '</p>' : '') +
+      (grammarMatches.has(t.id)?'<small>Possíveis ocorrências nos seus cartões</small>'+
+        grammarMatches.get(t.id).map(p=>'<p class="jp" lang="ja">'+highlight(p.body,p.surface,p.at)+'</p>').join(''):'') +
       (t.words
         ? '<p>Palavras com este kanji</p><b lang="ja">' + esc([...t.words].slice(0, 10).join('　')) + '</b>'
         : '') +
@@ -1576,6 +1690,8 @@ function search() {
             i,
           ) +
           (Nagi.hasVoice?.() || log.prefs.tts ? btn('pronounce', icon('sound') + ' Ouvir', 'sub', i) : '') +
+          (page==='dict' && $('#shade').hidden && (!r.kind || r.kind==='term') ?
+            btn('examples',icon('search')+'Na minha biblioteca','sub',i):'') +
           '</div>')
       })
       .join('') ||
@@ -1760,6 +1876,8 @@ function dialog(query = '', only = false, edit, lesson, scanAt) {
       ? ''
       : '<small>' +
         esc(reader ? w.title : edit ? 'Selecione outra definição para substituí-la.' : '') +
+        (reader && !edit ? '</small>'+btn('other-lines',icon('search')+'Outras frases desta obra','sub')+
+          '<section hidden id="other-lines"></section><small>' : '') +
         '</small><label>Frase<textarea id="sentence">' +
         esc(sentence) +
         '</textarea></label><label>Trecho destacado<input id="target" value="' +
@@ -1772,6 +1890,7 @@ function dialog(query = '', only = false, edit, lesson, scanAt) {
         folders.map((d) => '<option>' + esc(d) + '</option>').join('') +
         '</select></label>' +
         '<label>Etiquetas<input id="card-tags" value="'+esc(edit?.labels||'')+'" placeholder="Separadas por espaço"></label>'+
+        '<div class="stack" id="sample-media">'+
         (fragment && !edit
           ? '<label class="auto"><input type="checkbox" checked id="with-clip">Ouvir trecho da mídia na revisão</label><div class="filters"><label>Início (s)<input id="clip-start" type="number" min="0" step=".01" value="' +
             fragment.start.toFixed(2) +
@@ -1785,7 +1904,7 @@ function dialog(query = '', only = false, edit, lesson, scanAt) {
           ? '<label>Arraste sobre a imagem para recortar o quadro.<canvas id="crop"></canvas></label>' +
             btn('clear-crop', 'Usar página inteira', 'link')
           : '') +
-        btn('save', 'Salvar cartão', 'primary')) +
+        '</div>'+btn('save', 'Salvar cartão', 'primary')) +
     '</div>'
   $('#q').onkeydown = (e) => {
     if (e.key === 'Enter') search()
@@ -1805,11 +1924,141 @@ function dialog(query = '', only = false, edit, lesson, scanAt) {
     if(sample)repairOptions(edit,examples.filter(e=>e.card===edit.id))
   }
 }
+function findExamples(entry, local=false) {
+  if (!local) sheet('Na minha biblioteca','<b lang="ja">'+esc(entry.term+'　'+(entry.reading||''))+
+    '</b><section id="other-lines"></section>')
+  const panel = $('#other-lines')
+  if (!panel.hidden && local) {
+    panel.replaceChildren()
+    panel.hidden = true
+    return
+  }
+  panel.hidden = false
+  const mount = document.createElement('div')
+  panel.replaceChildren(mount)
+  examplePicker({panel:mount,entry,works:local?[reader.w]:openShelf(),db,cards,log,consumption,
+    reader,asset,highlight,fmt,notify,load:async(w,rows,pages)=>{
+      if (w.kind==='Mangá') return {pages,first:pages.some(x=>x.number===0)?0:1}
+      const source = {w}
+      await loadText(source,rows.slice().sort((a,b)=>a.line-b.line))
+      return source
+    },
+    choose(row) {
+      if (!local) {
+        closeDialog()
+        decks()
+        dialog(entry.term)
+        const i = entryList.findIndex(x=>x.term===entry.term && x.reading===entry.reading &&
+          x.source===entry.source && x.definition===entry.definition)
+        if (i<0) entryList.push(entry)
+        useEntry(i<0 ? entryList.length-1 : i)
+      } else {
+        panel.replaceChildren()
+        panel.hidden = true
+      }
+      applyExample(row)
+    },
+  })
+}
+function applyExample(row) {
+  const sentence = $('#sentence')
+  sentence._example = row
+  sentence.value = row.body
+  sentence.dataset.offset16 = String(row.at)
+  $('#target').value = row.surface
+  if ($('#lookup-context')) $('#lookup-context').innerHTML = highlight(row.body,row.surface,row.at)
+  sampleMedia(row)
+  sentence.scrollIntoView({block:'center'})
+}
+function readerSuggestions() {
+  sheet('Sugestões de estudo','<section id="study-picks" class="stack"></section>')
+  const panel=$('#study-picks')
+  suggestForReader({panel,reader,cards,log,highlight,choose(hit,row){
+    closeDialog()
+    dialog(hit.term,false,undefined,hit,row.at)
+    const i=entryList.findIndex(e=>e.term===hit.term && e.reading===hit.reading)
+    if(i>=0)useEntry(i)
+    applyExample(row)
+  }}).catch(()=>{panel.textContent='Não foi possível analisar esta obra.'})
+}
+const narrationPath = w => asset(w.narration) || asset((db.narration || []).find(x=>x.work===w.id)?.path)
+
+// Same lines, numbering and subtitle adjustments for reading and mining.
+async function loadText(r, rows) {
+  const w = r.w, path = asset(w.path)
+  if (!path) throw Error('Arquivo indisponível.')
+  const subtitle = asset(w.subtitle)
+  let parsed = []
+  if (subtitle && /\.(srt|vtt|ass)$/i.test(subtitle)) {
+    const res = await fetch(subtitle)
+    if (res.ok) parsed = parseText(await res.text())
+  }
+  if (w.kind==='Vídeo' || w.kind==='Escuta') {
+    setTimings(r,parsed.length?parsed:rows.map(c=>({...c,body:cleanSubtitle(c.body||'')})),log)
+    return
+  }
+  r.lines = rows.map(row=>row.body)
+  if (!rows.length) {
+    const res = await fetch(path)
+    if (!res.ok) throw Error('Texto indisponível.')
+    r.lines = /\.epub$/i.test(path) ? epub(new Uint8Array(await res.arrayBuffer()), r)
+      : (await res.text()).split(/\n/).map(s=>s.trim()).filter(Boolean)
+  }
+  if (!narrationPath(w)) return
+  if (parsed.length) r.times=parsed.map(c=>({s:c.position,e:c.end}))
+  else if (rows.some((c,i)=>c.position!==i) && rows.every((c,i)=>c.position>=0 && (!i||c.position>=rows[i-1].position)))
+    r.times=rows.map((c,i)=>({s:c.position,e:rows[i+1]?.position??c.position+9}))
+}
+
+function sampleMedia(row) {
+  const panel=$('#sample-media'), w=row.w
+  panel.innerHTML='<small>'+esc(w.title)+' · '+(row.timed?fmt(row.position):
+    (w.kind==='Mangá'?'Página ':'Trecho ')+(row.line+1))+'</small>'
+  const path=asset(w.path)
+  if (w.kind==='Mangá') {
+    panel.insertAdjacentHTML('beforeend','<img hidden id="sample-page" alt="">'+
+      '<label>Arraste para recortar o quadro.<canvas id="crop"></canvas></label>'+
+      btn('clear-crop','Usar página inteira','link'))
+    const image=$('#sample-page')
+    image.onload=()=>{if(image.isConnected)setupCrop()}
+    image.src=/\.(png|jpe?g|webp)$/i.test(path)?path:'page/'+row.line+'/'+path
+    return
+  }
+  const src = row.timed ? path : narrationPath(w)
+  const timing = row.timing
+  if (!src || !timing || !(timing.e>timing.s)) {
+    if(src)panel.insertAdjacentHTML('beforeend','<small>Sem tempo de áudio confirmado. O exemplo será salvo como texto.</small>')
+    return
+  }
+  const delay = row.timed ? log.prefs.delay : 0
+  const start=Math.max(0,timing.s+delay-.18), end=timing.e+delay+.25
+  const player=document.createElement(w.kind==='Vídeo'?'video':'audio')
+  player.id='sample-player'
+  player.preload='auto'
+  player.playsInline=true
+  panel.append(player)
+  panel.insertAdjacentHTML('beforeend','<label class="auto"><input type="checkbox" checked id="with-clip">Incluir áudio da frase</label>'+
+    '<div class="filters"><label>Início (s)<input id="clip-start" type="number" min="0" step=".01" value="'+start.toFixed(2)+
+    '"></label><label>Fim (s)<input id="clip-end" type="number" min="0" step=".01" value="'+end.toFixed(2)+'"></label>'+
+    tool('try-clip','play','Ouvir recorte')+'</div><label class="auto"><input type="checkbox" id="clip-enhance" '+
+    (log.prefs.enhanceVoice?'checked':'')+'>Realçar voz no cartão</label>')
+  player.onloadedmetadata=()=>{
+    if (!player.isConnected) return
+    $('#clip-end').value=Math.min(end,player.duration).toFixed(2)
+    player.currentTime=Math.min((start+end)/2,Math.max(0,player.duration-.05))
+  }
+  player.onerror=()=>{
+    if(!player.isConnected)return
+    $('#with-clip').checked=false
+    notify('Mídia indisponível. Você pode salvar somente o texto.')
+  }
+  player.src=src
+}
 function getClip() {
-  const player = $('#source audio') || $('#player')
+  const player = $('#sample-player') || $('#source audio') || $('#player')
   const start = $('#clip-start').valueAsNumber,
     end = $('#clip-end').valueAsNumber
-  if (!(start >= 0 && end > start && end <= player.duration + 0.01 && end - start <= 120)) {
+  if (!player || !(start >= 0 && end > start && end <= player.duration + 0.01 && end - start <= 120)) {
     notify('Confira o início e o fim do trecho. A duração máxima é de 2 minutos.')
     return null
   }
@@ -1817,11 +2066,12 @@ function getClip() {
 }
 function setupCrop() {
   const canvas = $('#crop'),
-    image = $('.page.selected') || $('.page')
+    image = $('#sample-page') || $('.page.selected') || $('.page')
   if (!image?.naturalWidth) {
     canvas.hidden = true
     return
   }
+  canvas.hidden = false
   const w = image.naturalWidth,
     h = image.naturalHeight,
     scale = Math.min(1, 960 / Math.max(w, h))
@@ -1888,7 +2138,8 @@ async function persistCard() {
   const offset16 = scanAt >= 0 && sentence.startsWith(target,scanAt) ? scanAt : sentence.indexOf(target)
   if (!term || !definition || !sentence.includes(target))
     return notify('Confira a palavra, a definição e o destaque na frase.')
-  const w = reader?.w || mobileSource,
+  const picked = $('#sentence')._example
+  const w = picked?.w || reader?.w || mobileSource,
     now = Date.now()
   const clip = $('#with-clip')?.checked && getClip()
   if ($('#with-clip')?.checked && !clip) return
@@ -1940,7 +2191,12 @@ async function persistCard() {
     }
     return
   }
-  const pos = (reader?.position || 0) + ($('.page.second.selected') ? 1 : 0)
+  const pos = picked?.position ?? ((reader?.position || 0) + ($('.page.second.selected') ? 1 : 0))
+  const frame = $('video#sample-player')
+  if (picked && frame && !frame.error && (frame.seeking || frame.readyState<2))
+    return notify('Aguarde a prévia da imagem antes de salvar.')
+  if (picked && $('#sample-page') && !$('#sample-page').complete)
+    return notify('Aguarde o carregamento da página.')
   let c=cards.find(x=>x.deck===deck && x.term===term && x.reading===reading && x.definition===definition && x.kind===kind)
   if(c && examples.some(e=>e.card===c.id && e.sentence===sentence && e.work===w.id && e.pos===pos))
     return notify('Este exemplo já existe.')
@@ -1952,7 +2208,7 @@ async function persistCard() {
     if(!asset(voice))throw Error('Falha ao salvar o áudio. Confira o recorte.')
     if(!panel.isConnected)return
   }
-  if (!reader && !log.works.some((x) => x.id === w.id)) log.works.push({ ...w })
+  if (!reader && !picked && !log.works.some((x) => x.id === w.id)) log.works.push({ ...w })
   if (!c) {
     const id = uid()
     c = {
@@ -1981,7 +2237,8 @@ async function persistCard() {
   }
   let image = '', captureFailed=false
   try {
-    const src = $('video') || $('.page.selected') || $('.page')
+    const src = picked ? $('#sample-page') || $('video#sample-player') :
+      $('video') || $('.page.selected') || $('.page')
     if (src) {
       const canvas = document.createElement('canvas'),
         width = src.videoWidth || src.naturalWidth,
@@ -1996,7 +2253,7 @@ async function persistCard() {
         ctx.drawImage(src, x, y, w, h, 0, 0, canvas.width, canvas.height)
         for (const quality of [.91,.86,.8,.74]){
           const data=canvas.toDataURL('image/jpeg',quality).split(',')[1]
-          if(data.length<=2500000){image=Nagi.snapshot(data,mediaTitle+'_Imagem_'+reader.w.title);break}
+          if(data.length<=2500000){image=Nagi.snapshot(data,mediaTitle+'_Imagem_'+w.title);break}
         }
       }
     }
@@ -2110,7 +2367,7 @@ function readerIndex() {
           '</div>'
         : '') +
       (rows.length
-        ? '<label>' +
+        ? btn('study-picks',icon('study')+'Sugestões de estudo','sub')+'<label>' +
           (r.cues ? num(rows.length)+' falas' : 'Buscar na obra') +
           '<input id="find-line" type="search" placeholder="Procurar trecho"></label><div class="list" id="passages"></div>'
         : ''),
@@ -2411,13 +2668,9 @@ async function read(w) {
         $('#playback').textContent =
           'Formato incompatível com o aparelho. Use uma versão MP4 (H.264/AAC) ou áudio compatível.'
       }
-      let cues = rows.map(c=>({...c,body:cleanSubtitle(c.body||'')}))
-      if (asset(w.subtitle) && /\.(srt|vtt|ass)$/i.test(w.subtitle)) {
-        const parsed = parseText(await (await fetch(w.subtitle)).text())
-        if (r !== reader) return
-        if (parsed.length) cues = parsed
-      }
-      setTimings(r,cues,log)
+      await loadText(r,rows)
+      if (r !== reader) return
+      const cues=r.cues
       if(type==='video')$('#playback').insertAdjacentHTML('afterend',
         '<div class="row" id="video-alignment">'+(cues.length ?
           btn('align-sub',icon('refresh')+'Sincronizar legenda','sub') :
@@ -2482,22 +2735,10 @@ async function read(w) {
         $('#text').textContent = r.text
       }
     } else {
-      let lines = rows.map((x) => x.body)
-      if (!lines.length) {
-        const res = await fetch(path)
-        if (r !== reader) return
-        lines =
-          ext === 'epub'
-            ? epub(new Uint8Array(await res.arrayBuffer()), r)
-            : (await res.text())
-                .split(/\n/)
-                .map((s) => s.trim())
-                .filter(Boolean)
-      }
+      await loadText(r,rows)
       if (r !== reader) return
-      r.lines = lines
-      r.count = lines.length
-      const track = asset(w.narration) || asset((db.narration || []).find((x) => x.work === w.id)?.path)
+      r.count = r.lines.length
+      const track = narrationPath(w)
       $('#source').innerHTML = track
         ? '<audio controls src="' +
           track +
@@ -2508,13 +2749,6 @@ async function read(w) {
         : ''
       if (track) {
         const player = $('#source audio')
-        if(asset(w.subtitle)){
-          const parsed=parseText(await (await fetch(w.subtitle)).text())
-          if(r!==reader)return
-          r.times=parsed.map(c=>({s:c.position,e:c.end}))
-        }else if(rows.some((c,i)=>c.position!==i) && rows.every((c,i)=>c.position>=0 && (!i||c.position>=rows[i-1].position))){
-          r.times=rows.map((c,i)=>({s:c.position,e:rows[i+1]?.position??c.position+9}))
-        }
         player.onloadedmetadata = () => {
           if (r === reader) player.currentTime = log.attach[w.id]?.time || 0
         }
@@ -2934,6 +3168,8 @@ document.addEventListener('click', (e) => {
   if(a==='sync-cloud'||a==='sync-lan'){syncView=a==='sync-lan'?'lan':'cloud';return go('sync')}
   if(a.startsWith('drive-'))return void runDrive(a,i)
   if (tabs[a]) return go(a)
+  if (a==='study-picks') return readerSuggestions()
+  if (a==='listening-practice') return listeningPractice()
   if (action(a, b.dataset.i, i)) return
   switch (a) {
     case 'begin':
@@ -2998,6 +3234,13 @@ document.addEventListener('click', (e) => {
       else say(entryList[i].term)
       break
     }
+    case 'examples':
+      findExamples(entryList[i])
+      break
+    case 'other-lines':
+      if (!$('#term').value.trim() || $('#card-kind').value!=='term') return notify('Escolha uma palavra primeiro.')
+      findExamples({term:$('#term').value.trim(),reading:$('#reading').value.trim()},true)
+      break
     case 'use':
       if (page === 'dict' && $('#shade').hidden) {
         const selected = entryList[i]

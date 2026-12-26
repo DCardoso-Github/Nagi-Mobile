@@ -4,7 +4,7 @@ import { readFileSync, mkdirSync } from 'node:fs'
 import { unzipSync } from 'fflate'
 import { chromium, expect } from '@playwright/test'
 const version = JSON.parse(readFileSync('package.json')).version
-const apk = unzipSync(readFileSync('release/Nagi-Android-' + version + '.apk'))
+const apk = unzipSync(readFileSync(process.env.NAGI_TEST_APK || 'release/Nagi-Android-' + version + '.apk'))
 if (process.env.NAGI_UI_SOURCE === '1') {
   const { buildSync } = await import('esbuild')
   apk['assets/app.js'] = buildSync({
@@ -58,6 +58,14 @@ try {
     p.on('pageerror', (e) => errors.push(e.message))
     await p.route('https://nagi.invalid/**', (r) => {
       const key = new URL(r.request().url()).pathname.slice(1)
+      if (key==='media/silence.wav') {
+        const wav=Buffer.alloc(32044)
+        wav.write('RIFF'); wav.writeUInt32LE(32036,4); wav.write('WAVEfmt ',8)
+        wav.writeUInt32LE(16,16); wav.writeUInt16LE(1,20); wav.writeUInt16LE(1,22)
+        wav.writeUInt32LE(8000,24); wav.writeUInt32LE(16000,28); wav.writeUInt16LE(2,32)
+        wav.writeUInt16LE(16,34); wav.write('data',36); wav.writeUInt32LE(32000,40)
+        return r.fulfill({contentType:'audio/wav',body:wav})
+      }
       if(key==='catalog-search')return r.fulfill({json:[
         {title:'星空',key:'anilist:1',year:2025,cover:'https://s4.anilist.co/cover.jpg',provider:'AniList',kind:'Anime'},
         {title:'星空の夜',key:'anilist:2',mal:42,year:2026,provider:'AniList',kind:'Anime'}
@@ -68,7 +76,7 @@ try {
         key === 'nagi.json'
           ? JSON.stringify(connectedCollection ? collection : {})
           : key === 'media/0.txt'
-            ? '青い海です。\n次の行。'
+            ? '青い海です。\n次の行。\n🌊海が見える。\nうみは広い。'
             : apk['assets/' + key]
       if (!body) return r.abort()
       const type = {
@@ -151,7 +159,40 @@ try {
     await click('review', '#nav')
     await expect(p.locator('.deck')).toHaveCount(0)
     connectedCollection = true
+    collection.examples[0].voice='media/silence.wav'
+    collection.reviews=[{id:'missed',card:'c1',stamp:1,grade:1}]
     await p.reload()
+    await click('review', '#nav')
+    await click('listening-practice')
+    await p.getByRole('button',{name:'Só erros'}).tap()
+    await expect(p.locator('#ear-clip')).toContainText('Frase 1 de 1')
+    await expect(p.locator('#ear-answer')).toBeHidden()
+    await p.getByRole('button',{name:'Ouvir frase'}).tap()
+    await p.getByRole('button',{name:'Pausar frase'}).tap({timeout:3500})
+    await p.locator('#ear-reveal').tap()
+    await expect(p.locator('#ear-answer mark')).toHaveText('星')
+    await shot('listening')
+    await click('close','#popup')
+    delete collection.examples[0].voice
+    delete collection.reviews
+    await p.reload()
+    {
+      await click('dict')
+      await p.fill('#q','海')
+      await click('find')
+      await click('examples')
+      await expect(p.locator('#other-lines')).toContainText('Nenhuma frase neste intervalo')
+      await p.getByLabel('Incluir trechos além do meu progresso').check()
+      await expect(p.locator('.example-choice')).toHaveCount(2)
+      await p.getByLabel('Incluir escrita em hiragana').check()
+      await expect(p.locator('.example-choice')).toHaveCount(3)
+      await expect(p.locator('.example-choice').filter({hasText:'広い'})).toContainText('confira o sentido')
+      await p.locator('.example-choice').filter({hasText:'見える'}).tap()
+      await expect(p.locator('#sentence')).toHaveValue('🌊海が見える。')
+      await expect(p.locator('#sentence')).toHaveAttribute('data-offset16','2')
+      await expect(p.locator('#definition')).toContainText('mar')
+      await click('close','#popup')
+    }
     await click('review', '#nav')
     await expect(p.locator('.deck')).toBeVisible()
     await shot('decks')
@@ -172,12 +213,39 @@ try {
     await expect(p.locator('#text')).toHaveText('青い海です。')
     await p.waitForTimeout(1200)
     await shot('reader')
+    await click('index')
+    await click('study-picks','#popup')
+    await expect(p.locator('#study-picks .example-choice')).toHaveCount(2)
+    await expect(p.locator('#study-picks')).not.toContainText('見える')
+    await shot('study-picks')
+    await p.locator('#study-picks .example-choice').filter({hasText:'うみ'}).tap()
+    await expect(p.locator('#term')).toHaveValue('海')
+    await expect(p.locator('#sentence')).toHaveValue('青い海です。')
+    await expect(p.locator('#target')).toHaveValue('海')
+    await expect(p.locator('#definition')).toContainText('mar')
+    await click('close','#popup')
     await click('mine')
     await p.locator('#q').fill('海')
     await click('find', '#popup')
     await expect(p.locator('#term')).toHaveValue('海')
     await shot('entry')
+    {
+      await click('other-lines','#popup')
+      await expect(p.locator('.example-choice')).toHaveCount(1)
+      await p.getByLabel('Incluir trechos além do meu progresso').check()
+      await p.locator('.example-choice').filter({hasText:'見える'}).tap()
+      await expect(p.locator('#sentence')).toHaveValue('🌊海が見える。')
+      await expect(p.locator('#text')).toHaveText('青い海です。')
+    }
     await click('save', '#popup')
+    {
+      const mined=await p.evaluate(()=>JSON.parse(Nagi.journal()).examples.at(-1))
+      assert.equal(mined.work,'w1')
+      assert.equal(mined.pos,2)
+      assert.equal(mined.target,'海')
+      assert.equal(mined.offset16,2)
+      assert.equal(mined.sentence,'🌊海が見える。')
+    }
     await click('library')
     await p.evaluate(()=>{
       window.Nagi.cloudData=()=>JSON.stringify([{works:[{id:'w2',title:'夜の空',kind:'Vídeo',position:90,progress:'01:30',changed:1}],
@@ -438,6 +506,7 @@ try {
     await expect(p.locator('#study-total')).toContainText('1.778')
     await p.locator('[data-action="area"][data-i="grammar"]').tap()
     await expect(p.locator('#study-total')).toContainText('123')
+    await expect(p.locator('#scope option').last()).toContainText('Nos exemplos')
     await click('topic')
     await expect(p.locator('#popup .meaning')).toBeVisible()
     await click('close', '#popup')
