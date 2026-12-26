@@ -36,7 +36,8 @@ import { changes, combine } from './sync.js'
 import { unzipSync, strFromU8 } from 'fflate'
 const $ = (q) => document.querySelector(q)
 import { grades, gradeName, evidence, studyReference, queryForm, levelLabel } from './reference.js'
-import { examplePicker, suggestForReader } from './libraryExamples.js'
+import { examplePicker, suggestForReader, wordKnowledge } from './libraryExamples.js'
+import { originalMatches, profile, percent, paceLabel, scopeLabel, recommend } from './immersion.js'
 import { listeningQueue } from './studyQueue.js'
 import { reinforcement, alreadyAttached, pauseLength, canDictate, checkDictation } from './practice.js'
 import { grammarExamples } from './grammar.js'
@@ -994,6 +995,67 @@ function home() {
       '</div>',
   )
 }
+function localPassages(w) {
+  return (db.passages||[]).filter(r=>r.work===w.id).sort((a,b)=>a.line-b.line)
+}
+async function studyProfile(w,index){
+  const path=asset(w.path)
+  if(!path)return null
+  const comic=w.kind==='Mangá', src={w}
+  let lines, total, span=0
+  if(comic){
+    const rows=(db.pages||[]).filter(p=>p.work===w.id)
+    if(!rows.length)return null
+    lines=rows.sort((a,b)=>a.number-b.number).map(p=>p.body)
+    total=/\.(png|jpeg|jpg|webp)$/i.test(path)?1:Nagi.pages(path)
+  }else{
+    await loadText(src,localPassages(w))
+    lines=src.cues?src.cues.map(c=>c.body):src.lines
+    if(src.cues?.length>1)span=src.cues[src.cues.length-1].position-src.cues[0].position
+  }
+  const text=lines.filter(s=>s?.trim())
+  if(!text.length)return null
+  const characters=text.reduce((n,s)=>n+Array.from(s).length,0)
+  const sample=text.length<=600?text:text.filter((_,i)=>
+    Math.floor(i*600/text.length)!==Math.floor((i+1)*600/text.length))
+  return profile(sample,{timed:!!src.cues,comic,span,characters,readable:text.length,
+    total:Math.max(total||0,lines.length)},index)
+}
+async function workCoverage(i){
+  const w=works[i]
+  sheet('Vocabulário da obra','<div class="stack" id="work-profile"><strong lang="ja">'+esc(w.title)+
+    '</strong><div class="stack" role="status">Analisando o vocabulário…</div></div>')
+  const panel=$('#work-profile [role=status]')
+  try{
+    const p=await studyProfile(w,wordKnowledge(cards,log.mastery))
+    if(!panel.isConnected)return
+    if(!p){
+      panel.textContent='Sem texto japonês disponível. Confira o arquivo, as legendas ou o OCR desta obra.'
+      return
+    }
+    panel.innerHTML='<div class="coverage-score"><b>'+percent(p.rate)+'</b> de cobertura pessoal'+
+      '<progress aria-label="Cobertura pessoal" value="'+p.familiar+'" max="'+p.occurrences+'"></progress>'+
+      '<span>'+num(p.familiar)+' de '+num(p.occurrences)+' ocorrências familiares</span></div>'+
+      '<small>'+scopeLabel(p)+'</small>'+(p.density?'<small>'+paceLabel(p)+'</small>':'')+
+      '<small>Estimativa pelo seu vocabulário dominado. Nomes e leituras incertas podem aparecer entre os termos a estudar.</small>'+
+      '<b>'+num(p.missing.length)+' termos distintos a estudar</b>'
+    if(!p.missing.length)return
+    const list=document.createElement('div'), more=document.createElement('button')
+    list.className='profile-words'
+    panel.append(list,more)
+    let offset=0
+    function expand(){
+      list.insertAdjacentHTML('beforeend',p.missing.slice(offset,offset+24).map(([term,n])=>
+        '<span lang="ja">'+esc(term)+' <small>'+n+'×</small></span>').join(''))
+      offset+=24
+      if(offset>=p.missing.length)more.remove()
+      more.textContent='Mostrar mais'
+    }
+    more.className='sub'
+    more.textContent='Ver termos por frequência'
+    more.onclick=expand
+  }catch{panel.textContent='Não foi possível ler o texto local. Confira o arquivo da obra.'}
+}
 function library() {
   screen(
     'library',
@@ -1001,7 +1063,7 @@ function library() {
       (works.length
         ? '<div class="search">' +
           icon('search') +
-          '<input id="query" type="search" placeholder="Buscar na biblioteca" aria-label="Buscar na biblioteca"></div><div class="filters">' +
+          '<input id="query" type="search" placeholder="Buscar na biblioteca" aria-label="Buscar na biblioteca"></div><div class="filters library-order">' +
           select(
             'kind',
             [['', 'Todos os tipos'], ...[...new Set(works.map((w) => w.kind))].map((k) => [k, k])],
@@ -1012,6 +1074,7 @@ function library() {
             'order',
             [
               ['recent', 'Recentes'],
+              ['fit', 'Adequação ao meu nível'],
               ['title', 'Título'],
               ['star', 'Favoritos'],
               ['done', 'Concluídos'],
@@ -1019,14 +1082,19 @@ function library() {
             '',
             'Ordenação',
           ) +
-          '</div><div class="grid" id="shelf"></div>'
+          '</div><div id="study-routes"></div><div class="grid" id="shelf"></div>'
         : '<div class="box stack"><h2>Monte sua biblioteca</h2><p class="hint">Escolha um ou mais arquivos no aparelho. Você pode associar uma capa, legenda ou narração depois.</p>' +
           tile('import', 'folder', 'Selecionar arquivos', 'EPUB, CBZ, PDF, vídeo e áudio', 'library') +
           tile('import','folder','Importar pasta de vídeos','Episódios e legendas da mesma pasta','libraryFolder') +
           '</div>'),
   )
   if (!works.length) return
-  const draw = () => {
+  let serial=0, index
+  const table=new Map()
+  const routes=$('#study-routes')
+  const draw = async () => {
+    const ticket=++serial
+    routes.replaceChildren()
     const mode = $('#order').value,
       q = $('#query').value.trim().toLowerCase()
     const list = works.filter(
@@ -1037,6 +1105,27 @@ function library() {
         (mode !== 'done' || w.status === 'Concluída'),
     )
     if (mode === 'title') list.sort((a, b) => a.title.localeCompare(b.title, 'ja'))
+    if(mode==='fit' && list.length) {
+      index??=wordKnowledge(cards,log.mastery)
+      for(const [j,w] of list.entries()){
+        if(table.has(w.id))continue
+        routes.textContent='Analisando o vocabulário local · '+(j+1)+' de '+list.length
+        await new Promise(resolve=>setTimeout(resolve,0))
+        if(ticket!==serial || !routes.isConnected)return
+        try{table.set(w.id,await studyProfile(w,index))}catch{table.set(w.id,null)}
+        if(ticket!==serial || !routes.isConnected)return
+      }
+      const effort=w=>table.get(w.id)?.effort??Infinity
+      list.sort((a,b)=>effort(a)-effort(b))
+      const {now,next}=recommend(list.filter(w=>!w.remote).map(w=>({w,profile:table.get(w.id)})))
+      routes.innerHTML=[now,next].map((row,j)=>row?btn('coverage',
+        '<b>'+icon(j?'study':'library')+(j?'Para avançar':'Para acompanhar agora')+'</b>'+
+        '<strong lang="ja">'+esc(row.w.title)+'</strong><small>'+percent(row.profile.rate)+' de cobertura · '+
+        num(row.profile.missing.length)+' termos a estudar</small>'+
+        (row.profile.density?'<small>'+paceLabel(row.profile)+'</small>':''),'route-choice',works.indexOf(row.w)):'').join('')+
+        '<small>'+(now?'Ordem por cobertura pessoal e ritmo estimado. Toque na sugestão para ver o vocabulário.':
+          'Sem texto suficiente para recomendar. Confira as legendas e os arquivos locais.')+'</small>'
+    }
     $('#shelf').innerHTML =
       list
         .map((w) => {
@@ -1051,7 +1140,7 @@ function library() {
             ) +
             '<div class="row"><small>' +
             (log.stars[w.id] ? '★ ' : '') +
-            esc(w.kind) +
+            esc(w.kind) + (mode==='fit' && table.get(w.id)?' · '+percent(table.get(w.id).rate):'') +
             '</small>' +
             (w.remote?tool('sync-lan','wifi','Transferir pela rede local',i):tool('work', 'more', 'Gerenciar ' + w.title, i)) +
             '</div><small>' +
@@ -1143,6 +1232,7 @@ function manageWork(i) {
       '>Favorita</label>' +
       btn('save-work', 'Salvar alterações', 'primary', i) +
       '<div class="list">' +
+      tile('coverage','study','Vocabulário da obra','Cobertura pessoal e termos por frequência',i) +
       tile('identify-work','search', w.details?.identity?.result?'Atualizar metadados':'Identificar obra', 'Pesquisar nos catálogos e escolher a capa',i) +
       (localVideo(w)?tile('chapters','Vídeo','Capítulos do episódio',chapterStatus(w),i):'') +
       tile('cover', 'library', w.cover ? 'Trocar capa' : 'Adicionar capa', 'JPG, PNG ou WebP', i) +
@@ -1366,6 +1456,7 @@ function trashPage() {
   $('#app')._trash = items
 }
 function explorer() {
+  const remote=remoteVoices()
   const used = new Set(cards.map((c) => c.id))
   const folders = [...new Set(cards.map(c => c.deck))].sort()
   const workCards = new Map(), sources = new Map()
@@ -1402,7 +1493,7 @@ function explorer() {
             'Obra',
           )
         : '') +
-      '</div><div id="results" class="stack"></div>',
+      '</div><button id="recover-filtered" class="sub">'+icon('audio')+'Adicionar áudio</button><div id="results" class="stack"></div>',
   )
   const draw = (offset = 0) => {
     const q = $('#query').value.trim().toLowerCase(),
@@ -1422,6 +1513,10 @@ function explorer() {
       )
       .sort((a, b) => b.created - a.created)
     const visible = list.slice(offset, offset + 36)
+    const recover=$('#recover-filtered')
+    const ids=new Set(list.map(c=>c.id))
+    recover.hidden=!examples.some(e=>ids.has(e.card)&&!hasRecording(e,remote)&&e.sentence?.trim())
+    recover.onclick=()=>recoverAudio(list)
     $('#results').innerHTML =
       pager(list.length, offset, 'cartão', 'cartões') +
       '<section class="list">' +
@@ -1463,6 +1558,154 @@ function pager(total, offset, single, many) {
     '</div></div>'
   )
 }
+function remoteVoices(){
+  return new Set(drive.catalog().filter(x=>x.slot==='voice').map(x=>x.id))
+}
+function hasRecording(ex,remote){
+  return !!(ex.voice||log.fragments[ex.id]||log.sampleEdits[ex.id]?.voice ||
+    (remote||remoteVoices()).has(ex.id))
+}
+function recoverAudio(list){
+  const selected=new Map(list.map(c=>[c.id,c]))
+  const remote=remoteVoices()
+  const pending=examples.filter(ex=>selected.has(ex.card)&&ex.sentence?.trim()&&!hasRecording(ex,remote))
+  sheet('Adicionar áudio','<div class="stack" id="recover">'+
+    '<b>'+num(pending.length)+(pending.length===1?' frase':' frases')+' sem gravação</b>'+
+    '<small>Procure nas legendas e na narração das obras originais. Confira o trecho antes de salvar. Os áudios existentes serão preservados.</small>'+
+    '<button class="primary" id="recover-search">'+icon('search')+'Procurar na narração original</button>'+
+    '<label class="auto"><input type="checkbox" id="recover-voice" '+(log.prefs.enhanceVoice?'checked':'')+'> Realçar voz no recorte</label>'+
+    '<small role="status"></small><div class="stack" id="recover-items"></div></div>')
+  const panel=$('#recover'), output=$('#recover-items'), status=$('#recover [role=status]')
+  const search=$('#recover-search'), enhance=$('#recover-voice')
+  const player=document.createElement('audio')
+  panel.append(player)
+  let saved=0, done=0, skipped=0, busy=false, preview
+  function reset(){
+    player.pause()
+    if(preview)preview.disabled=true
+    preview=null
+  }
+  enhance.onchange=reset
+  const found=[]
+  let shown=0
+  const more=document.createElement('button')
+  more.textContent='Mostrar mais'
+  more.onclick=render
+  function update(){
+    status.textContent=done+' de '+pending.length+(pending.length===1?' verificada':' verificadas')+' · '+found.length+' com sugestão · '+saved+(saved===1?' salva':' salvas')+
+      (skipped?' · '+skipped+' sem fonte local ou tempo disponível':'')
+    if(done===pending.length && !found.length)status.textContent+=' · Confira os arquivos, as legendas e a sincronização da obra.'
+  }
+  function render(){
+    more.remove()
+    for(const {ex,w,src,hits} of found.slice(shown,shown+8)){
+      shown++
+      const c=selected.get(ex.card)
+      const card=document.createElement('article')
+      card.className='recover-card stack'
+      card.innerHTML='<strong lang="ja">'+esc(c.term)+'</strong><small>'+esc(w.title)+'</small>'+
+        '<div><small>Cartão</small><p lang="ja">'+esc(ex.sentence)+'</p></div>'
+      for(const hit of hits){
+        const group=document.createElement('section')
+        group.innerHTML='<small>'+(hit.exact?'Texto correspondente':'Texto semelhante · confira')+' · '+
+          fmt(hit.start)+' – '+fmt(hit.end)+'</small><p lang="ja">'+esc(hit.body)+'</p>'+
+          (hit.before||hit.after?'<details><summary>Ver contexto</summary><p lang="ja">'+
+            esc(hit.before)+' <b>'+esc(hit.body)+'</b> '+esc(hit.after)+'</p></details>':'')+
+          '<div class="recover-actions"><button class="sub">'+icon('sound')+'Ouvir trecho</button>'+
+          '<button class="primary" disabled>Usar este áudio</button></div><small role="alert"></small>'
+        card.append(group)
+        const [play,apply]=group.querySelectorAll('button'), error=group.querySelector('[role=alert]')
+        async function process(confirm){
+          if(busy || (confirm && preview!==apply))return
+          const data={src,start:Math.max(0,hit.start-.12),end:hit.end+.16,enhance:enhance.checked,
+            title:c.term+'_'+c.reading+'_Frase_'+w.title,preview:!confirm}
+          const valid=()=>{
+            const current=examples.find(e=>e.id===ex.id)
+            const origin=works.find(x=>x.id===w.id)
+            if(!current || current.card!==c.id || log.trash[c.id] || current.work!==w.id ||
+              current.sentence!==ex.sentence || hasRecording(current) || !origin ||
+              origin.path!==w.path || origin.subtitle!==w.subtitle || drive.running() ||
+              (w.kind==='Novel' && narrationPath(origin)!==src))throw Error('Confira a obra e o cartão após a sincronização.')
+            return current
+          }
+          busy=true
+          enhance.disabled=play.disabled=apply.disabled=true
+          error.textContent=confirm?'Salvando…':'Preparando o áudio…'
+          reset()
+          try{
+            valid()
+            const file=await drive.native('clip',data)
+            if(!panel.isConnected)return
+            const current=valid()
+            if(!confirm){
+              if(!/^data:audio\/(mp4|wav);base64,/.test(file))throw Error('Prévia indisponível.')
+              player.src=file
+              player.volume=log.prefs.volume/100
+              await player.play()
+              if(!panel.isConnected){player.pause();return}
+              preview=apply
+              apply.disabled=false
+              error.textContent=''
+              return
+            }
+            if(!asset(file))throw Error('Não foi possível salvar o recorte.')
+            const props={voice:file,synth:0}
+            log.sampleEdits[ex.id]={...log.sampleEdits[ex.id],...props}
+            const local=log.examples.find(e=>e.id===ex.id)
+            if(local)Object.assign(local,props)
+            if(!store()){init();return}
+            Object.assign(current,props)
+            card.textContent='Áudio adicionado · '+c.term
+            saved++
+            update()
+            if($('#recover-filtered'))filter(0)
+          }catch(e){error.textContent=e.message||'Confira os tempos e a faixa de áudio.'}
+          finally{busy=false;enhance.disabled=play.disabled=false}
+        }
+        play.onclick=()=>process(false)
+        apply.onclick=()=>process(true)
+      }
+      output.append(card)
+    }
+    if(shown<found.length)output.append(more)
+  }
+  search.disabled=!pending.length
+  search.onclick=async()=>{
+    search.hidden=true
+    update()
+    const groups=new Map()
+    for(const ex of pending){
+      if(!groups.has(ex.work))groups.set(ex.work,[])
+      groups.get(ex.work).push(ex)
+    }
+    for(const [id,rows] of groups){
+      if(!panel.isConnected)return
+      const w=works.find(x=>x.id===id)
+      try{
+        if(!w || !asset(w.path) || !['Vídeo','Novel','Escuta'].includes(w.kind))throw Error()
+        const timed=w.kind!=='Novel', src=timed?asset(w.path):narrationPath(w)
+        if(!src)throw Error()
+        const source={w}
+        await loadText(source,localPassages(w))
+        const shift=timed?(log.prefs.delay||0):0
+        const lines=source.cues||source.narrationCues
+        const cues=lines?lines.map((r,i)=>({s:r.position+shift,
+          e:(r.end??lines[i+1]?.position)+shift,body:r.body})):
+          (source.times||[]).map((t,i)=>i+1<source.lines.length?{...t,body:source.lines[i]}:undefined)
+        if(!cues.length)throw Error()
+        for(const [i,ex] of rows.entries()){
+          if(!panel.isConnected)return
+          const hits=originalMatches(cues,ex,timed)
+          if(hits.length)found.push({ex,w,src,hits})
+          if(i%8===0)await new Promise(resolve=>setTimeout(resolve,0))
+        }
+      }catch{skipped+=rows.length}
+      done+=rows.length
+      update()
+    }
+    if(panel.isConnected)render()
+  }
+}
 function cardDetails(i) {
   const c = cards[i],
     samples = examples.filter((e) => e.card === c.id)
@@ -1484,6 +1727,7 @@ function cardDetails(i) {
     history.map(r=>'<div class="row line"><small>'+new Date(r.stamp).toLocaleString('pt-BR')+'</small><b>'+esc(['','Errei','Difícil','Bom','Fácil'][r.grade])+'</b><small>'+num(Math.round(r.duration/100)/10)+' s</small></div>').join('')+
     '</details>'+
       btn('edit-card', icon('edit') + 'Editar cartão', 'primary', i) +
+      (samples.some(ex=>!hasRecording(ex)&&ex.sentence?.trim())?btn('original-audio',icon('audio')+'Adicionar áudio','sub',i):'')+
       (c.kind==='term' && c.reading?btn('attach-example',icon('add')+'Adicionar exemplo da biblioteca','sub',i):'') +
       '<div class="filters">' +
       btn('suspend', disabled.has(c.id) ? 'Reativar' : 'Suspender', 'sub', i) +
@@ -1831,6 +2075,7 @@ function useEntry(i) {
   }
 }
 function closeDialog() {
+  $('#recover audio')?.pause()
   cancelTiming()
   if (!$('#shade').hidden) stopAudio()
   editId = undefined
@@ -2128,7 +2373,10 @@ async function loadText(r, rows) {
       : (await res.text()).split(/\n/).map(s=>s.trim()).filter(Boolean)
   }
   if (!narrationPath(w)) return
-  if (parsed.length) r.times=parsed.map(c=>({s:c.position,e:c.end}))
+  if (parsed.length) {
+    r.narrationCues=parsed
+    r.times=parsed.map(c=>({s:c.position,e:c.end}))
+  }
   else if (rows.some((c,i)=>c.position!==i) && rows.every((c,i)=>c.position>=0 && (!i||c.position>=rows[i-1].position)))
     r.times=rows.map((c,i)=>({s:c.position,e:rows[i+1]?.position??c.position+9}))
 }
@@ -3313,6 +3561,8 @@ document.addEventListener('click', (e) => {
   if(a.startsWith('drive-'))return void runDrive(a,i)
   if (tabs[a]) return go(a)
   if (a==='study-picks') return readerSuggestions()
+  if (a==='original-audio' && cards[i])return recoverAudio([cards[i]])
+  if (a==='coverage' && works[i])return workCoverage(i)
   if (a==='listening-practice') return listeningPractice()
   if (a==='reinforce') return reinforceVocabulary()
   if (a==='attach-example' && cards[i]) return findExamples(cards[i],false,cards[i])

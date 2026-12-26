@@ -59,6 +59,8 @@ try {
     p.on('pageerror', (e) => errors.push(e.message))
     await p.route('https://nagi.invalid/**', (r) => {
       const key = new URL(r.request().url()).pathname.slice(1)
+      if (key==='media/reading.srt')return r.fulfill({contentType:'text/plain;charset=utf-8',
+        body:'1\n00:00:00,500 --> 00:00:01,000\n星が\n\n2\n00:00:01,010 --> 00:00:01,450\n見える！'})
       if (key==='media/silence.wav') {
         const wav=Buffer.alloc(32044)
         wav.write('RIFF'); wav.writeUInt32LE(32036,4); wav.write('WAVEfmt ',8)
@@ -222,6 +224,68 @@ try {
     }
     delete collection.examples[0].voice
     delete collection.reviews
+    {
+      const before=await p.evaluate(()=>Nagi.journal())
+      collection.works[0].narration='media/silence.wav'
+      collection.works[0].subtitle='media/reading.srt'
+      await p.reload()
+      await click('library','#nav')
+      await p.locator('#order').selectOption('fit')
+      await expect(p.locator('.route-choice')).toContainText('Para acompanhar agora')
+      await shot('routes')
+      await click('coverage')
+      await p.getByRole('button',{name:'Ver termos por frequência'}).tap()
+      await expect(p.locator('.profile-words')).toContainText('海')
+      await shot('profile')
+      await click('close','#popup')
+      await click('cards','#nav')
+      // A previously synced recording may still be downloading on this device.
+      await p.evaluate(()=>{
+        window.Nagi.driveStatus=()=>JSON.stringify({provider:'google',device:'self'})
+        window.Nagi.driveData=()=>JSON.stringify({device:'self',peers:[{catalog:[
+          {slot:'voice',id:'e1',kind:'Frase',title:'星',ext:'m4a',size:123,parts:['b'.repeat(64)]}
+        ]}]})
+      })
+      await click('view-card')
+      await expect(p.locator('#popup [data-action="original-audio"]')).toHaveCount(0)
+      await click('close','#popup')
+      await p.evaluate(()=>{delete window.Nagi.driveStatus;delete window.Nagi.driveData})
+      await p.evaluate(async()=>{
+        const buf=new Uint8Array(await (await fetch('media/silence.wav')).arrayBuffer())
+        window.calls=[]
+        window.Nagi.drive=(id,data)=>{
+          const args=JSON.parse(data)
+          window.calls.push(args)
+          const value=args.preview?'data:audio/wav;base64,'+btoa(String.fromCharCode(...buf)):'media/recovered.m4a'
+          queueMicrotask(()=>window.driveResult(id,JSON.stringify({value})))
+        }
+      })
+      await p.locator('#recover-filtered').tap()
+      await p.locator('#recover-search').tap()
+      await expect(p.locator('.recover-card')).toContainText('星が見える')
+      await expect(p.getByRole('button',{name:'Usar este áudio'})).toBeDisabled()
+      await p.getByRole('button',{name:'Ouvir trecho'}).tap()
+      await expect(p.getByRole('button',{name:'Usar este áudio'})).toBeEnabled()
+      await shot('original')
+      await click('close','#popup')
+      assert.equal(await p.evaluate(()=>Nagi.journal()),before)
+      await click('view-card')
+      await click('original-audio','#popup')
+      await p.locator('#recover-search').tap()
+      await p.getByRole('button',{name:'Ouvir trecho'}).tap()
+      await p.getByRole('button',{name:'Usar este áudio'}).tap()
+      await expect(p.locator('.recover-card')).toContainText('Áudio adicionado')
+      const calls=await p.evaluate(()=>window.calls)
+      assert.deepEqual(calls.map(r=>r.preview),[true,true,false])
+      assert.equal(calls[2].src,'media/silence.wav')
+      assert.ok(Math.abs(calls[2].start-.38)<.001 && Math.abs(calls[2].end-1.61)<.001)
+      assert.equal(await p.evaluate(()=>JSON.parse(Nagi.journal()).sampleEdits.e1.voice),'media/recovered.m4a')
+      await click('close','#popup')
+      await expect(p.locator('#recover-filtered')).toBeHidden()
+      await p.evaluate(s=>localStorage.setItem('journal',s),before)
+      delete collection.works[0].narration
+      delete collection.works[0].subtitle
+    }
     await p.reload()
     {
       await click('dict')

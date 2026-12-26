@@ -38,6 +38,16 @@ final class AudioClip {
             tmp=File.createTempFile("nagi-",".m4a",home);
             clip.encode(tmp,!p.optBoolean("whole",false));
             if(tmp.length()<64||home!=app.current||app.moving.get())throw new IOException();
+            // Preview the actual AAC output, including speech enhancement.
+            // The temporary file is discarded in finally, even on cancellation.
+            if(p.optBoolean("preview",false)){
+                if(tmp.length()>2500000)throw new IOException();
+                byte[] bytes=new byte[(int)tmp.length()];
+                try(DataInputStream in=new DataInputStream(new FileInputStream(tmp))){
+                    in.readFully(bytes);
+                }
+                return "data:audio/mp4;base64,"+android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP);
+            }
             String dest=Main.mediaName(home,p.getString("title"),"m4a");
             if(!tmp.renameTo(new File(home,dest)))throw new IOException();
             return dest;

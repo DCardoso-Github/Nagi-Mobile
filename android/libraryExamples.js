@@ -3,7 +3,7 @@ import { evidence, studyReference } from './reference.js'
 import { esc } from './ui.js'
 import { suggestions, termScanner } from './studyQueue.js'
 
-function wordKnowledge(cards,manual) {
+export function wordKnowledge(cards,manual) {
   const rank = evidence(cards, manual)
   const words = studyReference().filter(item => item.kind==='term')
     .map(item => ({term:item.term,reading:item.reading,known:rank(item)===3}))
